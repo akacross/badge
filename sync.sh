@@ -8,14 +8,27 @@ set -euo pipefail
 SRC="/mnt/data/Games/GTA San Andreas 0.3.7/moonloader"
 DST="$(cd "$(dirname "$0")" && pwd)"
 
-cp -v "$SRC/badge.lua" "$DST/badge.lua"
+# badge.lua's working copy is not always in the moonloader root - it is staged
+# in temp/ while it is not installed as a loaded script. Prefer the root, fall
+# back to temp/, and say which was used rather than silently syncing the wrong
+# one (or, worse, failing on a path that looks correct).
+if   [[ -f "$SRC/badge.lua"      ]]; then ENTRY="$SRC/badge.lua"
+elif [[ -f "$SRC/temp/badge.lua" ]]; then ENTRY="$SRC/temp/badge.lua"
+else echo "sync: no badge.lua in $SRC or $SRC/temp" >&2; exit 1
+fi
+echo "sync: entry <- $ENTRY"
+cp -v "$ENTRY" "$DST/badge.lua"
 
 mkdir -p "$DST/lib/akacross" "$DST/lib/mimgui" "$DST/lib/windows" "$DST/resource/fonts"
 
 # The shared runtime badge actually uses. Deliberately not lib/akacross/*.lua:
-# this mod does not use claims, downloads, functions, keybinds or pad, and
-# shipping them would put files in the archive nothing loads.
-for f in colors config cursor deps imgui_funcs interface scale style window; do
+# this mod does not use downloads, functions, keybinds or pad, and shipping
+# them would put files in the archive nothing loads.
+#
+# `claims` and `badges` joined the list in 0.4.2: claims is how this mod and
+# hud agree on who draws the badge, and badges is the colour -> faction map
+# that used to be two tables in this file.
+for f in badges claims colors config cursor deps imgui_funcs interface scale style window; do
     cp -v "$SRC/lib/akacross/$f.lua" "$DST/lib/akacross/$f.lua"
 done
 

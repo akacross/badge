@@ -1,6 +1,6 @@
 script_name("badge")
 script_description("Faction badge overlay driven by your SA-MP player colour.")
-script_version("0.4.1")
+script_version("0.4.2")
 script_authors("akacross")
 script_url("https://akacross.net/")
 
@@ -41,17 +41,38 @@ script_url("https://akacross.net/")
     nothing. mimgui owns the settings window; MoonLoader's D3D font owns the
     badge.
 
-    OVERLAP WITH AUTOBIND
+    WHAT CHANGED IN 0.4.2
 
-    autobind's HUD has its own FactionBadge element (lib/autobind/hud.lua) fed
-    by the same colour table. Both will draw if both are enabled - there is no
-    claim to arbitrate them, because autobind does not check one. Turn one of
-    the two off.
+    1. NOOSE replaces NG for PGRP (0x930A16).
+
+    2. The two colour tables moved to `akacross.badges`. hud carried nine
+       signed ints of the Horizon one and autobind a third copy, and they had
+       already drifted - hud's was Horizon-only and had no PB, MW or Prisoner.
+       One copy now, and this mod reads it rather than owning it.
+
+    3. OVERLAP IS ARBITRATED, not left to the user. hud and autobind draw the
+       same badge from the same colour; before this all of them drew. They
+       claim `badge.render` through akacross.claims now. hud claims at priority
+       10 and this mod at the default, so where both are loaded hud draws and
+       this one stands down - and unloading hud hands it straight back, with
+       no flag to remember to flip. Alone, this mod draws exactly as before:
+       claims resolves everything to owned when there is nothing to coordinate
+       with.
+
+    Note autobind's FactionBadge (lib/autobind/hud.lua) does NOT claim yet, so
+    it will still draw alongside. Turn that element off until it does.
 ]]
 
 local thisScriptRef = thisScript()
 local scriptName    = thisScriptRef.name
 local shortName     = "badge"
+
+-- Exit gate. Set true in onScriptTerminate so the OnFrame draw callback stops
+-- before the D3D teardown. docs/CRASH_ANALYSIS.md step 0 (the #7/#8/#9 family):
+-- the fault fires on a plain /q quit, drawing into a device that is being
+-- released, so a renderer that keeps running through teardown is the exposure.
+-- carbCrosshair.lua:824 is the reference implementation.
+local terminating = false
 
 -- ---------------------------------------------------------------------------
 -- Dependencies
@@ -74,6 +95,19 @@ local DEPENDENCIES = {
     {name = 'akacross.cursor',     var = 'cursorM'},
     {name = 'akacross.interface',  var = 'ifaceM'},
     {name = 'akacross.imgui_funcs',var = 'imgui_funcs'},
+    --[[
+        The colour -> badge map. This script carried both server tables; hud
+        carried nine signed ints of the Horizon one and autobind a third copy.
+        akacross.badges is the single copy - see its header for why they could
+        not be checked against each other by reading them.
+    ]]
+    {name = 'akacross.badges',     var = 'badgesM'},
+    --[[
+        Cross-script ownership. OPTIONAL: without it this mod draws, which is
+        the right answer for the only script running - claims resolves
+        everything to owned when it cannot coordinate.
+    ]]
+    {name = 'akacross.claims',     var = 'claimsM', required = false},
 }
 
 -- akacross.deps is OPTIONAL: deleting lib/akacross/deps.lua must never stop a
@@ -112,8 +146,37 @@ local windowM    = modules.windowM
 local cursorM    = modules.cursorM
 local ifaceM     = modules.ifaceM
 local imgui_funcs = modules.imgui_funcs
+local badgesM    = modules.badgesM
+local claimsM    = modules.claimsM
 
 local new = imgui.new
+
+--[[
+    THE BADGE CLAIM.
+
+    hud and autobind draw this same badge from the same player colour, and
+    before this nobody asked - loading two of them drew two badges. They
+    arbitrate through akacross.claims now.
+
+    This mod claims at the DEFAULT priority and hud claims at 10, so where both
+    are loaded hud draws and this one stands down. That is the order asked for;
+    it is a number in one line here and one there to reverse. Nothing is
+    superseded and nothing is disabled: the window, the fonts and the settings
+    all stay, and unloading hud hands the badge straight back.
+]]
+local BADGE_CLAIM = 'badge.render'
+
+if claimsM and claimsM.setup then
+    claimsM.setup{script = scriptName}
+    claimsM.claim(BADGE_CLAIM)
+end
+
+--- Do we own the badge? True when claims is absent - a mod that cannot
+--- coordinate must still work alone.
+local function ownsBadge()
+    if not claimsM then return true end
+    return claimsM.owns(BADGE_CLAIM)
+end
 
 local function chatMessage(message, color)
     if not isSampAvailable() then return end
@@ -143,42 +206,16 @@ end
     literals here, because autobind has no name for them.
 ]]
 
-clr_NG_PG = 0x73B761
-clr_GOV_PG = 0xE8E79B
-clr_LSFMD_PG = 0xFF778E
-clr_SANEWS_PG = 0x2F8A5F
-clr_TOW_PG = 0x00FF00
-clr_DD_PG = 0xC2A2DA
+--[[
+    The lists moved to akacross.badges (0.1.0). They were written out here as
+    `pgrp_color_list` and `hzrp_color_list`, and hud and autobind each carried
+    their own copy of the same fact - which had already drifted: hud's was
+    Horizon-only and missing PB, MW and Prisoner.
 
-local pgrp_color_list = {
-	{color = clr_LSPD, 			  label = 'LSPD'},
-	{color = clr_TEAM_FBI_COLOR,  label = 'FBI'},
-	{color = clr_NG_PG, 		  label = 'NG'},
-	{color = clr_GOV_PG, 	      label = 'GOV'},
-	{color = clr_LSFMD_PG,        label = 'LSFMD'},
-	{color = clr_SANEWS_PG, 	  label = 'SANEWS'},
-	{color = clr_TOW_PG, 		  label = 'TOW'},
-	{color = clr_DD_PG,           label = 'DD'},
-	{color = clr_YELLOW,          label = 'PB'},
-    {color = clr_TWRED,           label = 'MW'},
-    {color = clr_ORANGE,          label = 'Prisoner'},
-	{color = clr_WHITE,           label = 'No Badge'}
-}
-
-local hzrp_color_list = {
-	{color = clr_TEAM_BLUE_COLOR, label = 'LSPD'},
-    {color = clr_TEAM_FBI_COLOR,  label = 'FBI'},
-    {color = clr_ARES,            label = 'ARES'},
-    {color = clr_GOV,             label = 'GOV'},
-    {color = clr_SASD,            label = 'SASD'},
-    {color = clr_TEAM_MED_COLOR,  label = 'LSFMD'},
-    {color = clr_TEAM_NEWS_COLOR, label = 'SANEWS'},
-    {color = clr_DD,              label = 'DD'},
-    {color = clr_YELLOW,          label = 'PB'},
-    {color = clr_TWRED,           label = 'MW'},
-    {color = clr_ORANGE,          label = 'Prisoner'},
-    {color = clr_WHITE,           label = 'No Badge'}
-}
+    The PGRP-only colours (NOOSE 0x930A16, GOV, LSFMD, SANEWS, TOW, DD) live
+    there as literals for the same reason they were literals here: autobind has
+    no clr_* name for them.
+]]
 
 --[[
     ONE TABLE PER SERVER, and none of them until we know which server we are on.
@@ -196,13 +233,13 @@ local hzrp_color_list = {
 ]]
 local SERVERS = {
     {id = 'hzrp', short = 'HZRP', label = 'Horizon Roleplay',
-     list = hzrp_color_list,
+     rpId = 'hrp', list = badgesM.lists.hrp,
      patterns = {'horizon', 'hzgaming', 'hzrp'},
      addresses = {}},
     -- "Paraiso Gaming Roleplay | [pgaming.net]" is what it calls itself; PGRP
     -- is only ever the abbreviation, so matching on it alone found nothing.
     {id = 'pgrp', short = 'PGRP', label = 'Paraiso Gaming Roleplay',
-     list = pgrp_color_list,
+     rpId = 'prp', list = badgesM.lists.prp,
      patterns = {'paraiso', 'pgaming', 'pgrp'},
      addresses = {}},
 }
@@ -529,6 +566,10 @@ end
 ]]
 local function badgeVisible(ignoreToggle)
     if not ignoreToggle and not Badge.Enable[0] then return false end
+    -- Not ours to draw when another script owns it. `ignoreToggle` is move
+    -- mode, which must keep previewing so the badge can still be placed for
+    -- when it comes back.
+    if not ignoreToggle and not ownsBadge() then return false end
     return not isPauseMenuActive()
         and not sampIsScoreboardOpen()
         and sampGetChatDisplayMode() > 0
@@ -929,7 +970,7 @@ scaleM.onRebuild(function() windows:buildSizes() end)
 
 -- THREE arguments: OnFrame(cond, beforeFrame, draw). The atlas rebuild has to
 -- run in the before-frame hook, on the render thread, before NewFrame.
-local mainFrame = imgui.OnFrame(function() return true end,
+local mainFrame = imgui.OnFrame(function() return not terminating end,
 function()
     if uiScaleDirty then
         uiScaleDirty = false
@@ -968,6 +1009,11 @@ function main()
             createBadgeFont()
         end
 
+        -- Ownership is cached per claim, so the registry is only re-read after
+        -- a refresh - which is what makes a hud loaded or unloaded mid-session
+        -- take effect. updateServer is already throttled; this rides with it.
+        if claimsM and claimsM.refresh then claimsM.refresh() end
+
         -- Owns BADGE_LIST: empty while disconnected, filled on connect with
         -- whichever server's table matched, emptied again on disconnect.
         if serverDirty then
@@ -1000,7 +1046,13 @@ end
 -- ---------------------------------------------------------------------------
 function onScriptTerminate(scr, quitGame)
     if scr ~= thisScriptRef then return end
+    -- Close the exit gate first: everything below can yield or fault, and
+    -- the renderer must not still be drawing while it does.
+    terminating = true
     if Badge.AutoSave[0] then pcall(function() cfg:save() end) end
     if fontId then pcall(renderReleaseFont, fontId) end
     pcall(cursorM.shutdown)
+    -- Drop our registry entry rather than leaving a dead claimant for the next
+    -- script to resolve against.
+    if claimsM and claimsM.shutdown then pcall(claimsM.shutdown) end
 end
