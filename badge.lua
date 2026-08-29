@@ -59,8 +59,10 @@ script_url("https://akacross.net/")
        claims resolves everything to owned when there is nothing to coordinate
        with.
 
-    Note autobind's FactionBadge (lib/autobind/hud.lua) does NOT claim yet, so
-    it will still draw alongside. Turn that element off until it does.
+    autobind's FactionBadge joined from b54 and claims at priority -10, so the
+    full order is hud (10) > this mod (0) > autobind (-10). The negative is
+    load bearing: claims breaks a priority TIE on script name ascending, so
+    autobind at the default would beat this mod on the letter A.
 ]]
 
 local thisScriptRef = thisScript()
