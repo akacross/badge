@@ -6,6 +6,8 @@ A MoonLoader script.
 If the server has you on ARES blue, it draws `ARES`. Change faction, change
 colour, and the badge follows on its own - there is nothing to set.
 
+![The badge settings window](media/menu.png)
+
 ## Install
 
 Drop the archive's contents into your `moonloader` folder, keeping the tree:
