@@ -1,8 +1,8 @@
 local imgui_funcs = {}
-imgui_funcs._VERSION = '0.2.0'
+imgui_funcs._VERSION = '0.2.5'  -- 0.2.4: segment text is an argument, never a printf format
 imgui_funcs.__index = imgui_funcs
 
-local imgui = require("mimgui")
+local imgui = require("akacross.mimgui")
 
 local tempOffset = imgui.ImVec2(0, 0)
 local currentlyDragging = nil
@@ -11,8 +11,15 @@ local offset = imgui.ImVec2(0, 0)
 local boxPos = imgui.ImVec2(0, 0)
 local newBoxPos = imgui.ImVec2(0, 0)
 
-function imgui_funcs.handleWindowDragging(menuId, pos, size, pivot, borderSize, mousePos, screenRes, dragging, titlebarHeight)
+-- canStart is supplied by the registry after ImGui resolves window occlusion.
+-- Omitted for older callers; existing captures still move when it is false.
+-- Fourth result is true only on the capture edge, for one focus request.
+function imgui_funcs.handleWindowDragging(menuId, pos, size, pivot, borderSize, mousePos, screenRes, dragging, titlebarHeight, canStart)
+    if not imgui.IsMouseDown(0) then
+        imgui_funcs.resetCurrentWindowDragging()
+    end
     if not dragging then
+        imgui_funcs.resetCurrentWindowDragging(menuId)
         return false, pos.x, pos.y
     end
 
@@ -24,9 +31,11 @@ function imgui_funcs.handleWindowDragging(menuId, pos, size, pivot, borderSize, 
     local inDragZone = mousePos.x >= boxPos.x and mousePos.x <= boxPos.x + size.x and
                        mousePos.y >= boxPos.y and mousePos.y <= boxPos.y + (titlebarHeight == -1 and size.y or titlebarHeight)
 
-    if inDragZone then
-        if imgui.IsMouseClicked(0) and not imgui.IsAnyItemHovered() then
+    local started = false
+    if inDragZone and canStart ~= false and currentlyDragging == nil then
+        if imgui.IsMouseClicked(0) and not imgui.IsAnyItemHovered() and not imgui.IsAnyItemActive() then
             currentlyDragging = menuId
+            started = true
             tempOffset.x = mousePos.x - boxPos.x
             tempOffset.y = mousePos.y - boxPos.y
         end
@@ -44,22 +53,40 @@ function imgui_funcs.handleWindowDragging(menuId, pos, size, pivot, borderSize, 
             newBoxPos.x = math.max(borderSize / 2, math.min(newBoxPos.x, screenRes.x - size.x - borderSize / 2 + 0.5))
             newBoxPos.y = math.max(borderSize / 2, math.min(newBoxPos.y, screenRes.y - size.y - borderSize / 2 + 0.5))
 
-            return true, newBoxPos.x + offset.x, newBoxPos.y + offset.y
+            return true, newBoxPos.x + offset.x, newBoxPos.y + offset.y, started
         end
     end
 
     return false, pos.x, pos.y
 end
 
-function imgui_funcs.resetCurrentWindowDragging()
+function imgui_funcs.resetCurrentWindowDragging(menuId)
+    if menuId ~= nil and currentlyDragging ~= menuId then return end
     currentlyDragging = nil
     tempOffset.x = 0
     tempOffset.y = 0
 end
 
+--[[
+    What is left of a string once the colour tokens are gone.
+
+    CHANGED - calcTextSize used to strip `{%x+}` while the draw path stripped
+    `{........}` after folding 6-digit tokens to 8. Those two rules agree on
+    {FF0000} and {FF0000FF} and disagree on {STANDART}: not all-hex, so the
+    measure left its ten characters in the string while the draw removed them.
+
+    Anything that measured a string in order to place it, then drew it, came out
+    wrong by that much - autobind's ATM centres its Cash/Bank lines exactly this
+    way and sat ~30px off, and calculateWindowSize below sized every window it
+    measured too wide. One rule now, used by both.
+]]
+local function stripColorTokens(text)
+    if not text:find('{', 1, true) then return text end
+    return (text:gsub('{(%x%x%x%x%x%x)}', '{%1FF}'):gsub('{........}', ''))
+end
+
 function imgui_funcs.calcTextSize(text)
-    local processedText = text:gsub("{%x+}", "")
-    return imgui.CalcTextSize(processedText)
+    return imgui.CalcTextSize(stripColorTokens(text))
 end
 
 function imgui_funcs.calculateWindowSize(lines, padding)
@@ -114,22 +141,42 @@ local outlinePos = imgui.ImVec2(0, 0)
     one. If it ever needs to be optional it should be a style setting, not a
     reading of an unrelated game option.
 ]]
+--[[
+    THE SEGMENT IS AN ARGUMENT, NEVER THE FORMAT STRING.
+
+    mimgui binds TextColored straight through to the C variadic
+    `igTextColored(const ImVec4 col, const char* fmt, ...)` (lib/mimgui/
+    imgui.lua: `M.TextColored = lib.igTextColored`), so the second parameter
+    IS a printf format. Passing `str` there hands arbitrary text to a
+    conversion parser: every one of these five draws would read a `%s` in the
+    string as a directive and go looking for an argument nobody pushed.
+
+    Everything this function draws is user- or server-supplied. TextColoredRGB
+    is what CustomTooltip renders with, and the tooltips carry vehicle names,
+    place names and player names straight off the server; autobind's locker
+    panel formats free text into it at lockers.lua:651 and :777. A player
+    called `100%s` was all it took.
+
+    The rest of this runtime already had the rule - vstorage.panel's cell()
+    and scriptHelper's row text both pass "%s" and say why - and this is the
+    shared function the rule was missing from.
+]]
 local function drawTextSegment(str, color)
     local pos = imgui.GetCursorPos()
     outlinePos.x, outlinePos.y = pos.x + 1, pos.y
     imgui.SetCursorPos(outlinePos)
-    imgui.TextColored(BLACK_OUTLINE, str)
+    imgui.TextColored(BLACK_OUTLINE, '%s', str)
     outlinePos.x = pos.x - 1
     imgui.SetCursorPos(outlinePos)
-    imgui.TextColored(BLACK_OUTLINE, str)
+    imgui.TextColored(BLACK_OUTLINE, '%s', str)
     outlinePos.x, outlinePos.y = pos.x, pos.y + 1
     imgui.SetCursorPos(outlinePos)
-    imgui.TextColored(BLACK_OUTLINE, str)
+    imgui.TextColored(BLACK_OUTLINE, '%s', str)
     outlinePos.y = pos.y - 1
     imgui.SetCursorPos(outlinePos)
-    imgui.TextColored(BLACK_OUTLINE, str)
+    imgui.TextColored(BLACK_OUTLINE, '%s', str)
     imgui.SetCursorPos(pos)
-    imgui.TextColored(color, str)
+    imgui.TextColored(color, '%s', str)
 end
 
 -- cache entry: { segments = {str1, color1, str2, color2, ...} (flat pairs),
@@ -174,7 +221,7 @@ local function parseColoredText(text)
         segments = segments,
         tail = (#norm >= start) and norm:sub(start) or nil,
         tailColor = color,
-        visible = norm:gsub('{........}', '')
+        visible = norm:gsub('{........}', '')   -- same rule as stripColorTokens
     }
 
     -- bounded: high-cardinality dynamic strings (countdowns in labels)
@@ -224,7 +271,10 @@ function imgui_funcs.TextColoredRGB(text, align)
     end
 end
 
-customSizeButton = imgui.ImVec2(0, 0)
+-- CHANGED - was a bare global. This is a shared library required by six mods,
+-- so every one of them was getting `customSizeButton` in its _G for a value
+-- only this function reads.
+local customSizeButton = imgui.ImVec2(0, 0)
 function imgui_funcs.CustomButton(name, color, colorHovered, colorActive, textColor, size)
     local clr = imgui.Col
     imgui.PushStyleColor(clr.Button, color)
@@ -239,7 +289,7 @@ function imgui_funcs.CustomButton(name, color, colorHovered, colorActive, textCo
     return result
 end
 
-tooltipPadding = imgui.ImVec2(8, 8)
+local tooltipPadding = imgui.ImVec2(8, 8)   -- CHANGED - was a bare global
 function imgui_funcs.CustomTooltip(tooltip)
     if imgui.IsItemHovered() and tooltip then
         imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, tooltipPadding)
@@ -248,6 +298,77 @@ function imgui_funcs.CustomTooltip(tooltip)
         imgui.EndTooltip()
         imgui.PopStyleVar()
     end
+end
+
+--[[
+    MOUSE CAPTURE, shared by the two rebind editors.
+
+    Both akacross.keybinds (a mod's own chords) and akacross.controls_ui (the
+    game's bindings) need "which mouse button was just pressed", and neither
+    can get it the way it gets keys. Keyboard capture reads WM_KEYDOWN in
+    onWindowMessage and consumes it, which keeps the press away from the game.
+    Mouse presses do not arrive that way - and while a settings window is open
+    the cursor module has already taken the mouse off the game - so the state
+    ImGui has already collected is both sufficient and cheaper than a second
+    window hook.
+
+    EDGES, NOT LEVELS. io.MouseDown is a level, and a bind must fire once per
+    press. Previous state is held here rather than in each caller so two
+    editors in one window cannot both claim the same click.
+
+    THE ARMING CLICK. ImGui buttons activate on RELEASE, so the click that arms
+    a cell has already had its press consumed by the time capture starts, and
+    the next press is a genuine bind. What still needs handling is the press
+    this function reports: its release is still to come, and it will activate
+    whatever widget sits under the cursor. Callers guard that with
+    mouseAllUp() - see the swallow-until-release flag in controls_ui.
+
+    THE WHEEL is a delta rather than a button, and ImGui will also scroll the
+    window with it. Passing consumeWheel zeroes io.MouseWheel after reading, so
+    a wheel binding does not also scroll the list out from under the row being
+    bound. That only works if this is called BEFORE the scrolling region is
+    drawn.
+]]
+local mousePrev = {false, false, false, false, false}
+
+--- What the mouse did this frame, as an edge.
+---@param consumeWheel boolean|nil zero io.MouseWheel after reading it
+---@return number|nil button ImGui button index 0..4, on the press edge only
+---@return number|nil wheel  io.MouseWheel when it moved and no button fired
+function imgui_funcs.mouseCapture(consumeWheel)
+    local io = imgui.GetIO()
+    local pressed = nil
+    for i = 0, 4 do
+        local down = io.MouseDown[i] and true or false
+        if down and not mousePrev[i + 1] then pressed = pressed or i end
+        mousePrev[i + 1] = down
+    end
+    if pressed then return pressed, nil end
+
+    local wheel = io.MouseWheel
+    if wheel ~= 0 then
+        if consumeWheel then io.MouseWheel = 0 end
+        return nil, wheel
+    end
+    return nil, nil
+end
+
+--- True when no mouse button is held. The release edge a caller waits for
+--- before it lets clicks reach widgets again.
+---@return boolean
+function imgui_funcs.mouseAllUp()
+    local io = imgui.GetIO()
+    for i = 0, 4 do
+        if io.MouseDown[i] then return false end
+    end
+    return true
+end
+
+--- Forget the held state, so a freshly armed capture cannot inherit an edge
+--- from before it was armed.
+function imgui_funcs.mouseCaptureReset()
+    local io = imgui.GetIO()
+    for i = 0, 4 do mousePrev[i + 1] = io.MouseDown[i] and true or false end
 end
 
 function imgui_funcs.loadFontIcons(fileOrMemory, fontSize, min, max, fontdata)
@@ -262,6 +383,9 @@ function imgui_funcs.loadFontIcons(fileOrMemory, fontSize, min, max, fontdata)
 	end
 end
 
+-- CHANGED - was the bare global IMGUI_ANIM_PROGRESS_BAR, created lazily on
+-- every call. File-local now; behaviour unchanged.
+local animProgressState = {}
 function imgui_funcs.AnimProgressBar(label, int, int2, duration, size, color, color2)
 	-- (rewritten without `then;` empty statements - those are Lua 5.2-only
 	-- syntax that happened to parse under MoonLoader's 5.2-compat LuaJIT)
@@ -274,12 +398,11 @@ function imgui_funcs.AnimProgressBar(label, int, int2, duration, size, color, co
 		return (timer > duration) and to or from, timer, true
 	end
     if int > int2 then imgui.TextColored(imgui.ImVec4(1,0,0,0.7),'error func imgui_funcs.AnimProgressBar(*),int > 100') return end
-    if IMGUI_ANIM_PROGRESS_BAR == nil then IMGUI_ANIM_PROGRESS_BAR = {} end
-    if IMGUI_ANIM_PROGRESS_BAR ~= nil and IMGUI_ANIM_PROGRESS_BAR[label] == nil then
-        IMGUI_ANIM_PROGRESS_BAR[label] = {int = (int or 0),clock = 0}
+    if animProgressState[label] == nil then
+        animProgressState[label] = {int = (int or 0), clock = 0}
     end
     local mf = math.floor
-    local p = IMGUI_ANIM_PROGRESS_BAR[label];
+    local p = animProgressState[label];
     if (p['int']) ~= (int) then
         if p.clock == 0 then p.clock = os.clock() end
         local d = {bringFloatTo(p.int,int,p.clock,(duration or 2.25))}

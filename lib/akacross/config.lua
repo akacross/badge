@@ -42,9 +42,15 @@
 ]]
 
 local config = {}
-config._VERSION = '0.1.0'
+config._VERSION = '0.2.1'
+-- The default for this library's `log` option: the script's logger
+-- (akacross.log, level read from each line's words), or print without it.
+local DEFAULT_LOG do
+    local ok, logM = pcall(require, 'akacross.log')
+    DEFAULT_LOG = (ok and type(logM) == 'table' and logM.scope) and logM.scope('config').line or print
+end
 
-local cjc = require('carbJsonConfig')
+local cjc = require('akacross.carbJsonConfig')  -- the fork; see its header
 
 -- io.open rather than doesFileExist: the question is only "is there a file to
 -- merge from", which needs no MoonLoader native, and this keeps the module
@@ -74,6 +80,48 @@ local function fileExists(path)
     return false
 end
 
+local function readBinary(path)
+    local f = io.open(path, 'rb')
+    if not f then f = io.open((path:gsub('\\', '/')), 'rb') end
+    if not f then return nil end
+    local content = f:read('*a')
+    f:close()
+    return content
+end
+
+local function writeBinary(path, content)
+    local f = io.open(path, 'wb')
+    if not f then f = io.open((path:gsub('\\', '/')), 'wb') end
+    if not f then return false end
+    f:write(content)
+    f:close()
+    return true
+end
+
+-- Copy named files only when the destination is absent. This is the common
+-- first-run migration used by mods extracted from autobind: source files stay
+-- untouched, empty files are ignored, and later user edits are never replaced.
+function config.copyMissing(opts)
+    assert(type(opts) == 'table' and opts.from and opts.to and opts.files,
+        'akacross.config.copyMissing: from, to and files are required')
+    local exists = opts.exists or fileExists
+    local read = opts.read or readBinary
+    local write = opts.write or writeBinary
+    local copied = {}
+
+    for _, name in ipairs(opts.files) do
+        local source, target = opts.from .. name, opts.to .. name
+        if not exists(target) then
+            local content = read(source)
+            if content and #content > 0 and write(target, content) then
+                copied[#copied + 1] = name
+                if opts.onCopy then opts.onCopy(name, source, target) end
+            end
+        end
+    end
+    return copied
+end
+
 local Set = {}
 Set.__index = Set
 
@@ -100,7 +148,7 @@ function config.open(namespace, opts)
     return setmetatable({
         namespace = namespace,
         dir = dir,
-        log = opts.log or print,
+        log = opts.log or DEFAULT_LOG,
         order = {},     -- registration order, so load/save are deterministic
         entries = {},   -- name -> {table =, clear =, loaded =}
     }, Set)

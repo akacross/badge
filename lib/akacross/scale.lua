@@ -24,9 +24,19 @@
     load-time constants and explicit rebuilds only.
 ]]
 
-local M = { _VERSION = '0.1.0' }
+local M = { _VERSION = '0.1.2' }
+-- Lines go to the script's logger (akacross.log: moonloader.log for warnings
+-- and errors, logs\akacross.log for info and above); plain print without it.
+local L do
+    local ok, logM = pcall(require, 'akacross.log')
+    L = (ok and type(logM) == 'table' and logM.scope) and logM.scope('uiscale') or setmetatable({}, {
+        __index = function() return function(fmt, ...)
+            print('[uiscale] ' .. (select('#', ...) > 0 and tostring(fmt):format(...) or tostring(fmt)))
+        end end})
+end
 
-local imgui = require('mimgui')
+
+local imgui = require('akacross.mimgui')
 
 -- Reference resolution the existing pixel constants were designed for. At
 -- exactly this resolution the factor is 1.0 (safety anchor: no visual change).
@@ -94,7 +104,7 @@ end
 local function fireRebuilds()
     for i = 1, #rebuilds do
         local ok, err = pcall(rebuilds[i])
-        if not ok then print('[uiscale] rebuild callback error: ' .. tostring(err)) end
+        if not ok then L.error('rebuild callback error: %s', tostring(err)) end
     end
 end
 

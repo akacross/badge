@@ -1,6 +1,6 @@
 script_name("badge")
 script_description("Faction badge overlay driven by your SA-MP player colour.")
-script_version("0.4.2")
+script_version("0.4.4")
 script_authors("akacross")
 script_url("https://akacross.net/")
 
@@ -79,7 +79,7 @@ local terminating = false
 -- ---------------------------------------------------------------------------
 -- Dependencies
 -- ---------------------------------------------------------------------------
--- Twelve, seven of them shared modules that a fresh install may not have yet.
+-- Fourteen dependencies, most of them shared modules that a fresh install may not have yet.
 -- That is well past where deps earns its place (docs/SHARED_RUNTIME.md, section
 -- 6 step 2: "about three dependencies up"). The bare-require version of this
 -- script fails on a fresh install with a stack trace naming whichever module
@@ -88,8 +88,8 @@ local DEPENDENCIES = {
     {name = 'ffi',                 var = 'ffi'},
     {name = 'mimgui',              var = 'imgui'},
     {name = 'vkeys',               var = 'keys'},
-    {name = 'moonloader',          var = 'moonloader'},
     {name = 'akacross.colors',     var = 'colorsM'},   -- also installs the clr_* globals
+    {name = 'akacross.render',     var = 'renderM'},
     {name = 'akacross.config',     var = 'configM'},
     {name = 'akacross.scale',      var = 'scaleM'},
     {name = 'akacross.style',      var = 'styleM'},
@@ -139,8 +139,8 @@ if not depReport.ok then return end
 local ffi        = modules.ffi
 local imgui      = modules.imgui
 local keys       = modules.keys
-local flag       = modules.moonloader.font_flag
 local colorsM    = modules.colorsM
+local renderM    = modules.renderM
 local configM    = modules.configM
 local scaleM     = modules.scaleM
 local styleM     = modules.styleM
@@ -160,17 +160,15 @@ local new = imgui.new
     before this nobody asked - loading two of them drew two badges. They
     arbitrate through akacross.claims now.
 
-    This mod claims at the DEFAULT priority and hud claims at 10, so where both
-    are loaded hud draws and this one stands down. That is the order asked for;
-    it is a number in one line here and one there to reverse. Nothing is
-    superseded and nothing is disabled: the window, the fonts and the settings
-    all stay, and unloading hud hands the badge straight back.
+    This mod claims at the DEFAULT priority while enabled and hud claims at 10
+    while its badge row is enabled, so the higher-priority active renderer
+    draws. Disabling either renderer releases its claim; its settings remain
+    available, and unloading the winner hands the badge straight back.
 ]]
 local BADGE_CLAIM = 'badge.render'
 
 if claimsM and claimsM.setup then
     claimsM.setup{script = scriptName}
-    claimsM.claim(BADGE_CLAIM)
 end
 
 --- Do we own the badge? True when claims is absent - a mod that cannot
@@ -508,6 +506,23 @@ if firstRun and migrateFromIni() then
 end
 Windows.states.Settings[0] = false
 
+local badgeClaimed = false
+local function syncBadgeClaim()
+    if not (claimsM and claimsM.claim and claimsM.release) then return end
+    local want = Badge.Enable[0] and true or false
+    if want == badgeClaimed then return end
+    if want then
+        claimsM.claim(BADGE_CLAIM)
+    else
+        claimsM.release(BADGE_CLAIM)
+    end
+    badgeClaimed = want
+end
+
+syncBadgeClaim()
+local CLAIM_REFRESH = 2.0
+local lastClaimRefresh = os.clock()
+
 --[[
     A position saved at one resolution can land off-screen at another - the old
     script had no clamp at all, so a badge placed on a 2560-wide desktop simply
@@ -525,26 +540,21 @@ clampPosition()
 -- ---------------------------------------------------------------------------
 -- The badge font (MoonLoader's D3D font, not ImGui's)
 -- ---------------------------------------------------------------------------
-local ALIGN_FACTOR = {[0] = 0.0, [1] = 0.5, [2] = 1.0}
 local ALIGN_NAMES  = {[0] = 'Left', [1] = 'Centre', [2] = 'Right'}
 
 local fontId
--- Set by the panel, consumed by the main thread. renderCreateFont is not
--- something to call from the render callback while a frame is in flight.
+-- Set by the panel, consumed on the main thread so font swaps stay out of the
+-- render callback while a frame is in flight.
 local fontDirty = false
 
 local function createBadgeFont()
-    local flags = 0
-    if Badge.Bold[0]    then flags = flags + flag.BOLD end
-    if Badge.Italics[0] then flags = flags + flag.ITALICS end
-    if Badge.Border[0]  then flags = flags + flag.BORDER end
-    if Badge.Shadow[0]  then flags = flags + flag.SHADOW end
-
-    local previous = fontId
-    fontId = renderCreateFont(cstr(Badge.Font), Badge.FontSize[0], flags)
-    -- Released only after the new one exists: every font change reallocates,
-    -- and the old script leaked one D3D font per keystroke in the font box.
-    if previous then pcall(renderReleaseFont, previous) end
+    local flags = renderM.flags{
+        BOLD = Badge.Bold,
+        ITALICS = Badge.Italics,
+        BORDER = Badge.Border,
+        SHADOW = Badge.Shadow,
+    }
+    fontId = renderM.swap(fontId, cstr(Badge.Font), Badge.FontSize[0], flags)
 end
 
 local function drawBadge(x, y)
@@ -554,8 +564,8 @@ local function drawBadge(x, y)
     -- Drawn in the player colour itself, forced opaque: the server's alpha
     -- byte is not a transparency the badge should inherit.
     local color = colorsM.changeAlpha(rgb, 255)
-    local width = renderGetFontDrawTextLength(fontId, label)
-    renderFontDrawText(fontId, label, x - width * (ALIGN_FACTOR[Badge.Align[0]] or 0.5), y, color)
+    local factor = renderM.ALIGN_BY_INDEX0[Badge.Align[0]] or 0.5
+    renderM.drawAligned(fontId, label, x, y, color, factor)
 end
 
 --[[
@@ -1006,15 +1016,20 @@ function main()
     while true do
         wait(0)
 
+        syncBadgeClaim()
+
         if fontDirty then
             fontDirty = false
             createBadgeFont()
         end
 
-        -- Ownership is cached per claim, so the registry is only re-read after
-        -- a refresh - which is what makes a hud loaded or unloaded mid-session
-        -- take effect. updateServer is already throttled; this rides with it.
-        if claimsM and claimsM.refresh then claimsM.refresh() end
+        -- Ownership is cached per claim; refresh periodically so a hud or
+        -- Autobind loaded or unloaded mid-session hands the badge over promptly.
+        local now = os.clock()
+        if claimsM and claimsM.refresh and now - lastClaimRefresh >= CLAIM_REFRESH then
+            lastClaimRefresh = now
+            claimsM.refresh()
+        end
 
         -- Owns BADGE_LIST: empty while disconnected, filled on connect with
         -- whichever server's table matched, emptied again on disconnect.
@@ -1052,7 +1067,7 @@ function onScriptTerminate(scr, quitGame)
     -- the renderer must not still be drawing while it does.
     terminating = true
     if Badge.AutoSave[0] then pcall(function() cfg:save() end) end
-    if fontId then pcall(renderReleaseFont, fontId) end
+    if fontId then pcall(renderM.release, fontId) end
     pcall(cursorM.shutdown)
     -- Drop our registry entry rather than leaving a dead claimant for the next
     -- script to resolve against.
