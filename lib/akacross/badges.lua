@@ -24,37 +24,21 @@
 
     ONE TABLE PER SERVER, AND NOTHING UNTIL THE SERVER IS KNOWN
     -----------------------------------------------------------
-    The two servers disagree about what a colour MEANS. Horizon's LSPD is
-    0x2641FE and Paraiso's is 0x2B60DE; Horizon's LSFMD is 0xFF8282 and
-    Paraiso's is 0xFF778E. A wrong guess does not fail visibly - it draws a
+    Servers disagree about what a colour MEANS. Horizon's LSPD is 0x2641FE;
+    Paraiso (dropped in 0.2.0) had LSPD at 0x2B60DE and LSFMD at 0xFF778E
+    where Horizon's is 0xFF8282. A wrong guess does not fail visibly - it draws a
     confident, wrong badge - so `lookup` on an unknown profile returns nil
     rather than falling back to either list.
 
-    Profile ids are akacross.rp's (`hrp`, `prp`), because rp is what answers
+    Profile ids are akacross.rp's (`hrp`, `urp`), because rp is what answers
     "which server is this" for every other mod here.
 ]]
 
-local M = { _VERSION = '0.1.0' }
+local M = { _VERSION = '0.2.0' }  -- 0.2.0: Unity Roleplay (urp, empty until captured) replaces Paraiso (prp)
 
 -- Required for the side effect as much as the table: akacross.colors installs
 -- the clr_* globals the lists below are written in terms of.
 local colors = require('akacross.colors')
-
---[[
-    Colours only Paraiso has.
-
-    Written as literals, deliberately. Every other entry below is a clr_* name,
-    so it cannot drift from autobind's factionData without one of them failing
-    to name a colour that exists - but autobind has no name for these, and
-    inventing clr_* globals for one server's factions would put them in every
-    script that loads akacross.colors.
-]]
-local PG_NOOSE  = 0x930A16
-local PG_GOV    = 0xE8E79B
-local PG_LSFMD  = 0xFF778E
-local PG_SANEWS = 0x2F8A5F
-local PG_TOW    = 0x00FF00
-local PG_DD     = 0xC2A2DA
 
 --[[
     The lists, in draw order. `label` is what goes on screen; 'No Badge' is a
@@ -77,23 +61,13 @@ M.lists = {
         {color = clr_ORANGE,          label = 'Prisoner'},
         {color = clr_WHITE,           label = 'No Badge'},
     },
-    prp = {
-        -- Paraiso's LSPD is clr_LSPD (0x2B60DE); Horizon's is
-        -- clr_TEAM_BLUE_COLOR (0x2641FE). They are different factions' worth
-        -- of different, which is the whole reason these are two tables.
-        {color = clr_LSPD,            label = 'LSPD'},
-        {color = clr_TEAM_FBI_COLOR,  label = 'FBI'},
-        {color = PG_NOOSE,            label = 'NOOSE'},
-        {color = PG_GOV,              label = 'GOV'},
-        {color = PG_LSFMD,            label = 'LSFMD'},
-        {color = PG_SANEWS,           label = 'SANEWS'},
-        {color = PG_TOW,              label = 'TOW'},
-        {color = PG_DD,               label = 'DD'},
-        {color = clr_YELLOW,          label = 'PB'},
-        {color = clr_TWRED,           label = 'MW'},
-        {color = clr_ORANGE,          label = 'Prisoner'},
-        {color = clr_WHITE,           label = 'No Badge'},
-    },
+    --[[
+        Unity Roleplay: EMPTY until its colours are captured - a mock. Unity
+        runs NGG's script, not Horizon Gaming's, and a colour borrowed from
+        Horizon would draw a confident, wrong badge (the failure this module
+        exists to avoid). lookup() finds nothing here, so no badge is drawn.
+    ]]
+    urp = {},
 }
 
 --- The list for a profile, or nil. Never a fallback: see the header.
