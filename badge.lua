@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("badge")
 script_description("Faction badge overlay driven by your SA-MP player colour.")
-script_version("0.4.5")
+script_version("0.4.6")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/badge")
 
@@ -145,7 +145,7 @@ local OWN_FILES = {
     'akacross/colors.lua', 'akacross/config.lua', 'akacross/cursor.lua', 'akacross/deps.lua',
     'akacross/hash.lua', 'akacross/imgui_funcs.lua', 'akacross/interface.lua', 'akacross/log.lua',
     'akacross/overlay_client.lua', 'akacross/render.lua', 'akacross/scale.lua',
-    'akacross/style.lua', 'akacross/window.lua',
+    'akacross/style.lua', 'akacross/window.lua', 'akacross/omp_browser.lua',
     'akacross/app.lua', 'akacross/font_atlas.lua', 'akacross/notifications.lua',
     'akacross/hotkeys.lua', 'akacross/keybinds.lua',
     'akacross/update_ui.lua', 'akacross/updater.lua',
@@ -524,6 +524,9 @@ local bindSet = hotkeysM.set{binds = Keybinds, menu = Windows.states.Settings, l
 -- The in-game changelog (META-4), newest first: /bsettings version and the
 -- "updated to" notice read it. Player-facing lines only.
 local CHANGELOG = {
+    ["0.4.6"] = {
+        "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes.",
+    },
     ["0.4.5"] = {
         "Paraiso (PGRP) is gone. Unity Roleplay (URP) takes its place in /bsettings, and is recognised but has no badge colours yet. A pin to PGRP goes back to Auto.",
         "On a server it does not recognise, it now says so once in chat (that notice could never fire). The badge stacks with hud's and autobind's drawing in one order.",
