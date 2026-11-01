@@ -1,0 +1,41 @@
+{
+    "entries": [
+        {
+            "version": "0.4.8",
+            "changes": [
+                "The akacross libraries it shares with the other akacross mods now update on their own, as Shared runtime in Interface > Updates: a fix to them no longer waits for a new version of this mod."
+            ]
+        },
+        {
+            "version": "0.4.7",
+            "changes": [
+                "Hides under open.mp's in-game server browser (F9) again with open.mp launcher 1.7, whose updated client it did not recognise."
+            ]
+        },
+        {
+            "version": "0.4.6",
+            "changes": [
+                "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes."
+            ]
+        },
+        {
+            "version": "0.4.5",
+            "changes": [
+                "Paraiso (PGRP) is gone. Unity Roleplay (URP) takes its place in /bsettings, and is recognised but has no badge colours yet. A pin to PGRP goes back to Auto.",
+                "On a server it does not recognise, it now says so once in chat (that notice could never fire). The badge stacks with hud's and autobind's drawing in one order.",
+                "A missing or damaged file is repaired from this version's own copy, never a newer one.",
+                "The colours follow the server every akacross mod detects; a pin in /bsettings still wins.",
+                "Escape closes /bsettings, and the window wears the shared title bar.",
+                "/bsettings log chooses what reaches chat.",
+                "A Menu key you can bind to open this window (unbound by default).",
+                "Updates are offered, never installed on their own: Interface tab > Updates shows what an update would download, and /bsettings update installs it. Checking at startup is off by default.",
+                "Menus and on-screen panels redraw only when something changes or you use them, which leaves more frames for the game; /perf shows what every akacross mod costs per frame.",
+                "A key you have just bound no longer fires on the same press that bound it.",
+                "Closing the game no longer releases graphics objects into a device that is shutting down (a crash on exit).",
+                "The badge moves by dragging it while you edit the layout (Move badge, Interface tab > Edit layout or Edit all mods, or /layout); scrolling over it sets its size. With no badge to show, a sample badge marks where it goes.",
+                "The badge also shows while the settings window is open, even switched off or with no badge of your own (a sample), so you can place it.",
+                "/bsettings version shows this list."
+            ]
+        }
+    ]
+}

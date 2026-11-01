@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("badge")
 script_description("Faction badge overlay driven by your SA-MP player colour.")
-script_version("0.4.7")
+script_version("0.4.8")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/badge")
 
@@ -11,67 +11,17 @@ do local ok, perf = pcall(require, 'akacross.perf'); if ok then perf.setup{env =
 
 --[[
     badge - draws your faction badge over the game, picked by your player
-    colour.
+    colour (akacross.badges, one table per server).
 
-    WHAT CHANGED IN 0.4.1
+    The badge is MoonLoader's D3D font (a chosen Windows font and size with
+    border and shadow flags), drawn through akacross.draw as the overlay
+    host's `badge:text` stream (CO-7, priority 150: above hud:main, below
+    autobind's elements); mimgui draws only the settings window.
 
-    1. The settings menu is mimgui, not the old `imgui` wrapper. That wrapper
-       is the ImBool/ImInt/ImBuffer generation: every frame rebuilt a fresh
-       ImBool from a Lua bool and threw it away, which is why the old panel
-       had lines like `imgui.Checkbox(u8'Toggle', imgui.ImBool(badge.toggle[1]))`
-       with the actual state flipped by hand afterwards. mimgui edits cdata in
-       place, so the widget IS the setting.
-
-    2. Colour matching is HEX, keyed on 0xRRGGBB, mostly from akacross.colors -
-       the same clr_* values autobind builds factionData and extraBadges from.
-       The old list was nine signed 32-bit literals (`-14269954` is 0xFF2641FE
-       is clr_TEAM_BLUE_COLOR is LSPD), which nobody could check against
-       autobind by reading it.
-
-       There is now ONE TABLE PER SERVER, because the servers disagree: PGRP's
-       LSPD is 0x2B60DE, Horizon's is 0x2641FE, and PGRP has badges (NG, TOW)
-       Horizon does not. Nothing is loaded until a server is identified - see
-       SERVERS below for why an empty table beats a guess.
-
-    3. Config moved from config/badge.ini (JSON, despite the extension) to
-       config/badge/*.json through akacross.config. The old file is migrated
-       on first run and left alone afterwards.
-
-    WHAT DELIBERATELY DID NOT CHANGE
-
-    The badge itself is still MoonLoader's D3D font, not ImGui's. The point of
-    this script is a chosen Windows font at a chosen size with border and
-    shadow flags; ImGui has one baked face per atlas entry and no outline, so
-    drawing the badge through it would cost the feature to gain nothing.
-    mimgui owns the settings window; the D3D font owns the badge.
-
-    Since 0.4.5 that font is drawn through akacross.draw as the overlay host's
-    `badge:text` stream (CO-7, priority 150: above hud:main, below autobind's
-    elements), so the badge stacks with hud's and autobind's drawing in one
-    order instead of in script load order.
-
-    WHAT CHANGED IN 0.4.2
-
-    1. NOOSE replaces NG for PGRP (0x930A16).
-
-    2. The two colour tables moved to `akacross.badges`. hud carried nine
-       signed ints of the Horizon one and autobind a third copy, and they had
-       already drifted - hud's was Horizon-only and had no PB, MW or Prisoner.
-       One copy now, and this mod reads it rather than owning it.
-
-    3. OVERLAP IS ARBITRATED, not left to the user. hud and autobind draw the
-       same badge from the same colour; before this all of them drew. They
-       claim `badge.render` through akacross.claims now. hud claims at priority
-       10 and this mod at the default, so where both are loaded hud draws and
-       this one stands down - and unloading hud hands it straight back, with
-       no flag to remember to flip. Alone, this mod draws exactly as before:
-       claims resolves everything to owned when there is nothing to coordinate
-       with.
-
-    autobind's FactionBadge joined from b54 and claims at priority -10, so the
-    full order is hud (10) > this mod (0) > autobind (-10). The negative is
-    load bearing: claims breaks a priority TIE on script name ascending, so
-    autobind at the default would beat this mod on the letter A.
+    hud, this mod and autobind's FactionBadge all draw this badge, and claim
+    `badge.render` (akacross.claims): hud (10) > badge (0) > autobind (-10).
+    autobind's negative priority is load-bearing: a tie breaks on script name,
+    and "autobind" would win on the letter A.
 ]]
 
 local thisScriptRef = thisScript()
@@ -82,21 +32,13 @@ local MOD_ID        = 'badge'
 local REPO_URL      = 'https://gitlab.com/akacross/badge'
 local RELEASE_REF   = 'v' .. scriptVersion
 
--- Exit gate. Set true in onScriptTerminate so the OnFrame draw callback stops
--- before the D3D teardown. docs/CRASH_ANALYSIS.md step 0 (the #7/#8/#9 family):
--- the fault fires on a plain /q quit, drawing into a device that is being
--- released, so a renderer that keeps running through teardown is the exposure.
--- carbCrosshair.lua:824 is the reference implementation.
+-- Exit gate: set in onScriptTerminate so the draw callback stops before the D3D
+-- teardown (docs/CRASH_ANALYSIS.md step 0).
 local terminating = false
 
 -- ---------------------------------------------------------------------------
 -- Dependencies
 -- ---------------------------------------------------------------------------
--- Fourteen dependencies, most of them shared modules that a fresh install may not have yet.
--- That is well past where deps earns its place (docs/SHARED_RUNTIME.md, section
--- 6 step 2: "about three dependencies up"). The bare-require version of this
--- script fails on a fresh install with a stack trace naming whichever module
--- happened to be required first, which says nothing about what to install.
 local DEPENDENCIES = {
     {name = 'ffi',                 var = 'ffi'},
     {name = 'akacross.mimgui',     var = 'imgui'},
@@ -120,138 +62,114 @@ local DEPENDENCIES = {
     {name = 'akacross.update_ui',     var = 'updateUiM'},   -- its banner, section and window
     {name = 'akacross.hotkeys',    var = 'hotkeysM'},   -- the bind set (editor: akacross.keybinds)
     {name = 'akacross.rp',         var = 'rpM'},        -- which server: the profile it detected
-    --[[
-        The colour -> badge map. This script carried both server tables; hud
-        carried nine signed ints of the Horizon one and autobind a third copy.
-        akacross.badges is the single copy - see its header for why they could
-        not be checked against each other by reading them.
-    ]]
+    -- The colour -> badge map, per server.
     {name = 'akacross.badges',     var = 'badgesM'},
     {name = 'badge.servers',     var = 'serversM'},   -- which server's table, what a colour means
-    --[[
-        Cross-script ownership. OPTIONAL: without it this mod draws, which is
-        the right answer for the only script running - claims resolves
-        everything to owned when it cannot coordinate.
-    ]]
+    -- Cross-script ownership. Optional: without it this mod draws.
     {name = 'akacross.claims',     var = 'claimsM'},
-}
-
--- Self-heal list: every file of the release closure that is ours to serve,
--- fetched by deps when absent (lib/akacross/test/entry_check.lua checks it is
--- complete). Third-party libraries are not ours to redistribute and stay out.
--- Not DEPENDENCIES, whose order is the require sequence.
-local OWN_FILES = {
-    'akacross/badges.lua', 'akacross/carbJsonConfig.lua', 'akacross/claims.lua',
-    'akacross/colors.lua', 'akacross/config.lua', 'akacross/cursor.lua', 'akacross/deps.lua',
-    'akacross/hash.lua', 'akacross/imgui_funcs.lua', 'akacross/interface.lua', 'akacross/log.lua',
-    'akacross/overlay_client.lua', 'akacross/render.lua', 'akacross/scale.lua',
-    'akacross/style.lua', 'akacross/window.lua', 'akacross/omp_browser.lua',
-    'akacross/app.lua', 'akacross/font_atlas.lua', 'akacross/notifications.lua',
-    'akacross/hotkeys.lua', 'akacross/keybinds.lua',
-    'akacross/update_ui.lua', 'akacross/updater.lua',
-    'akacross/rp.lua',
-    'akacross/commands.lua',
-    'akacross/perf.lua', 'akacross/perf_host.lua',   -- /perf, every mod at once
-    'akacross/draw.lua',
-    'badge/servers.lua',
 }
 
 -- ---------------------------------------------------------------------------
 -- Bootstrap (BOOT-2/3): the same bytes in every mod - only the identity locals
--- (MOD_ID, REPO_URL, RELEASE_REF), DEPENDENCIES and OWN_FILES above it differ.
+-- (MOD_ID, REPO_URL, RELEASE_REF) and DEPENDENCIES above it differ. All it can
+-- leave to the shared runtime is deps.boot (sync this release's manifest,
+-- repair, load); what stays here fetches lib/akacross/deps.lua itself when it
+-- is missing or too old to boot. Natives only: it repairs what it would import.
 -- lib/akacross/test/entry_check.lua fails any entry whose copy has drifted.
 -- ---------------------------------------------------------------------------
-
--- Pinned to THIS release's tag, never a branch. A repair restores the bytes the
--- installed version shipped; fetching a missing file from main would install
--- newer code nobody asked for, which is an update - and updates are offered,
--- never pushed.
-local LIB_URL = REPO_URL .. '/-/raw/' .. RELEASE_REF .. '/lib/'
-
--- Stage zero: fetch deps.lua itself when it is the file that is missing or too
--- old to run deps.prepare. Natives only - it repairs the thing it would import.
 local function bootstrapDeps()
-    if type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
-        return false
-    end
-    local path = getWorkingDirectory() .. '\\lib\\akacross\\deps.lua'
-    local probe = io.open(path, 'rb')
-    local text = probe and probe:read('*a') or ''
-    if probe then probe:close() end
-    if text:find('function deps.prepare', 1, true) then return false end
-    if #text > 0 then
-        -- an old copy is replaced at most once per version: a tag still
-        -- serving it must not be refetched every launch
-        local markerDir = getWorkingDirectory() .. '\\config\\' .. MOD_ID
-        local mf = io.open(markerDir .. '\\.depsboot', 'rb')
-        local seen = mf and mf:read('*a')
-        if mf then mf:close() end
-        if seen == scriptVersion then return false end
-        createDirectory(markerDir)
-        mf = io.open(markerDir .. '\\.depsboot', 'wb')
-        if mf then mf:write(scriptVersion); mf:close() end
-    end
+    if type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then return false end
+    local wd = getWorkingDirectory()
+    local path = wd .. '\\lib\\akacross\\deps.lua'
+    local f = io.open(path, 'rb')
+    local text = f and f:read('*a') or ''
+    if f then f:close() end
+    if text:find('function deps.boot', 1, true) then return false end
 
-    print('[' .. shortName:upper() .. '] lib/akacross/deps.lua is ' .. (#text > 0 and 'too old' or 'missing') .. ' - fetching it, then repairing the rest')
-    createDirectory(getWorkingDirectory() .. '\\lib')
-    createDirectory(getWorkingDirectory() .. '\\lib\\akacross')
-    local staging = path .. '.new'
-    os.remove(staging)
-    downloadUrlToFile(LIB_URL .. 'akacross/deps.lua', staging, function(_, status)
-        if status == 6 then
+    -- this release's manifest, for THIS version only: it names deps.lua's URL
+    -- (the shared runtime's tag the release was built with)
+    local function manifestAt(file)
+        local h = io.open(file, 'rb')
+        local chunk = h and loadstring(h:read('*a') or '')
+        if h then h:close() end
+        if not chunk then return nil end
+        local ok, m = pcall(setfenv(chunk, {}))
+        return ok and type(m) == 'table' and m.version == scriptVersion and type(m.files) == 'table' and m or nil
+    end
+    -- download, prove it, install, reload
+    local function fetch(url, target, proven)
+        local staging = target .. '.new'
+        createDirectory(target:match('^(.*)\\'))
+        os.remove(staging)
+        downloadUrlToFile(url, staging, function(_, status)
+            if status ~= 6 then return end
             lua_thread.create(function()
                 wait(750)   -- status 6 fires before the handle closes
-                if not loadfile(staging) then os.remove(staging) return end
-                os.remove(path)
-                if not os.rename(staging, path) then
+                if not proven(staging) then os.remove(staging) return end
+                os.remove(target)
+                if not os.rename(staging, target) then
                     -- Wine/Windows: rename fails while any handle is open
                     local src = io.open(staging, 'rb')
-                    local dst = src and io.open(path, 'wb')
+                    local dst = src and io.open(target, 'wb')
                     if dst then dst:write(src:read('*a')); dst:close() end
                     if src then src:close() end
                     os.remove(staging)
                 end
                 thisScriptRef:reload()
             end)
-        end
-    end)
+        end)
+    end
+
+    local say = '[' .. shortName:upper() .. '] lib/akacross/deps.lua is ' .. (#text > 0 and 'too old' or 'missing')
+    local manifestPath = wd .. '\\lib\\' .. MOD_ID .. '\\manifest.lua'
+    local m = manifestAt(manifestPath)
+    if not m then
+        print(say .. " - fetching this release's manifest to find it")
+        fetch(REPO_URL .. '/-/raw/' .. RELEASE_REF .. '/lib/' .. MOD_ID .. '/manifest.lua', manifestPath, manifestAt)
+        return true
+    end
+    local spec = m.files['akacross/deps.lua']
+    local url = type(spec) == 'table' and type(spec.url) == 'string' and spec.url:find('^https://') and spec.url
+    if not url then return false end
+    if #text > 0 then
+        -- an old copy is replaced at most once per version: a tag still
+        -- serving it must not be refetched every launch
+        local marker = wd .. '\\config\\' .. MOD_ID .. '\\.depsboot'
+        local mf = io.open(marker, 'rb')
+        local seen = mf and mf:read('*a')
+        if mf then mf:close() end
+        if seen == scriptVersion then return false end
+        createDirectory(wd .. '\\config\\' .. MOD_ID)
+        mf = io.open(marker, 'wb')
+        if mf then mf:write(scriptVersion); mf:close() end
+    end
+    print(say .. ' - fetching it, then repairing the rest')
+    fetch(url, path, function(file) return loadfile(file) ~= nil end)
     return true
 end
-
 if bootstrapDeps() then
     function main() wait(-1) end
     return
 end
 
--- Everything after stage zero is deps.prepare: sync against this release's
--- manifest (fetched once when absent), self-heal missing files, then load
--- DEPENDENCIES in order. `repairing` means a download is under way and the
--- script reloads when it lands, so this instance parks.
+-- deps.boot: sync against this release's manifest (fetched once when absent),
+-- repair what is missing, then load DEPENDENCIES in order. `repairing` means a
+-- download is under way and the script reloads when it lands, so this
+-- instance parks; a failed load has printed what is missing and installed a
+-- main() that repeats it in chat - a module cannot end the chunk that called it.
 local okDeps, deps = pcall(require, 'akacross.deps')
-if not (okDeps and type(deps) == 'table' and deps.prepare) then
+if not (okDeps and type(deps) == 'table' and deps.boot) then
     print('[' .. shortName:upper() .. '] cannot start - lib/akacross/deps.lua is unavailable')
     return
 end
-local modules, depReport, repairing = deps.prepare{
-    label        = shortName:upper(),
-    mod          = MOD_ID,
-    version      = scriptVersion,
-    manifestUrls = {   -- this version's manifest only; deps rejects any other version
-        LIB_URL .. MOD_ID .. '/manifest.lua',
-    },
-    files        = OWN_FILES,
-    baseUrl      = LIB_URL,
-    markerDir    = getWorkingDirectory() .. '\\config\\' .. MOD_ID,
-    reinstallUrl = REPO_URL .. '/-/releases',
-    reload       = function() thisScriptRef:reload() end,
-    dependencies = DEPENDENCIES,
+local modules, depReport, repairing = deps.boot{
+    mod = MOD_ID, repo = REPO_URL, ref = RELEASE_REF, version = scriptVersion,
+    label = shortName:upper(), script = thisScriptRef, dependencies = DEPENDENCIES,
 }
 if repairing then
     function main() wait(-1) end
     return
 end
--- deps.load has already printed what is missing and installed a main() that
--- repeats it in chat; a module cannot abort the chunk that required it.
 if not depReport.ok then return end
 
 local ffi        = modules.ffi
@@ -285,18 +203,9 @@ local rpM        = modules.rpM
 
 local new = imgui.new
 
---[[
-    THE BADGE CLAIM.
-
-    hud and autobind draw this same badge from the same player colour, and
-    before this nobody asked - loading two of them drew two badges. They
-    arbitrate through akacross.claims now.
-
-    This mod claims at the DEFAULT priority while enabled and hud claims at 10
-    while its badge row is enabled, so the higher-priority active renderer
-    draws. Disabling either renderer releases its claim; its settings remain
-    available, and unloading the winner hands the badge straight back.
-]]
+-- The badge claim: this mod claims at the default priority while enabled, hud
+-- at 10 while its row is enabled; the higher active one draws, and disabling or
+-- unloading the winner hands the badge back.
 local BADGE_CLAIM = 'badge.render'
 
 -- The claim set (akacross.claims), at the default priority; badge.render is
@@ -316,45 +225,14 @@ end
 -- ---------------------------------------------------------------------------
 -- Colour -> badge
 -- ---------------------------------------------------------------------------
---[[
-    HEX, not signed ints, and keyed on 0xRRGGBB with no alpha byte.
+-- Keyed on 0xRRGGBB without alpha (sampGetPlayerColor's alpha is the server's):
+-- colorsM.stripAlpha makes the key.
 
-    sampGetPlayerColor returns 0xAARRGGBB and the alpha byte is the server's
-    business, not ours - colorsM.stripAlpha is what turns it into a key, which
-    is exactly what autobind's HUD does with the same lookup
-    (lib/autobind/hud.lua:92).
 
-    Entries that autobind also knows are written as the clr_* name rather than
-    a literal, so those cannot drift apart from autobind's factionData and
-    extraBadges without one of them failing to name a colour that exists. The
-    Horizon list is exactly autobind's set.
-]]
-
---[[
-    The lists moved to akacross.badges (0.1.0). They were written out here as
-    `pgrp_color_list` and `hzrp_color_list`, and hud and autobind each carried
-    their own copy of the same fact - which had already drifted: hud's was
-    Horizon-only and missing PB, MW and Prisoner.
-
-    PGRP's list went with PGRP. Unity Roleplay's is empty until its colours
-    are captured: Unity runs NGG's script, so Horizon's colours are not assumed
-    to mean anything there.
-]]
-
---[[
-    ONE TABLE PER SERVER, and none of them until we know which server we are on.
-
-    Servers disagree about what a colour means. 0x2B60DE was LSPD on PGRP and
-    is nothing at all on Horizon; Horizon's LSFMD is 0xFF8282 where PGRP's was
-    0xFF778E. So a wrong guess does not fail visibly - it draws a confident,
-    wrong badge - which makes "no badge until identified" the only safe default.
-    BADGE_LIST therefore starts empty and stays empty while disconnected.
-
-    Which server it is comes from akacross.rp (rpM.tick() in main attaches the
-    profile; `rpId` names it here), so badge recognises a server exactly when
-    every other mod does. A server that renames itself out of rp's match is
-    what the manual pin in /bsettings is for.
-]]
+-- One table per server, and none until the server is known: servers disagree on
+-- what a colour means, and a wrong badge looks confident. Which server comes
+-- from akacross.rp (rpM.tick() in main); a server outside rp's match is what
+-- the manual pin in /bsettings is for.
 rpM.setup{script = scriptName, claims = false, log = log.scope('rp').line}
 
 -- The tables, the pick and the colour map are badge.servers' (host-tested).
@@ -362,17 +240,14 @@ local SERVERS = serversM.SERVERS
 
 local EMPTY_LIST = {}
 
--- Reassigned by applyServer, never rebuilt in place: every reader below closes
--- over these two locals as upvalues, so pointing them at another table is what
--- makes a server switch visible everywhere at once.
+-- Reassigned by applyServer, never rebuilt in place: every reader closes over
+-- these locals, so pointing them at another table switches everywhere at once.
 local BADGE_LIST = EMPTY_LIST
 local BADGE_BY_COLOR = {}
 local currentServer = nil
 
---- Swap in a server's table (or nil for none). The per-entry swatch and hex
---- string are cached on the entry the first time it is used and kept: the
---- tables are module-level and a reconnect must not re-allocate an ImVec4 per
---- badge.
+--- Swap in a server's table (or nil). Each entry's swatch and hex string are
+--- cached on the entry once (no ImVec4 per badge per reconnect).
 local function applyServer(server)
     currentServer = server
     BADGE_LIST = server and server.list or EMPTY_LIST
@@ -386,9 +261,8 @@ local function applyServer(server)
     end
 end
 
---- The server we are on, or nil. Gamestate first: rp.serverName()
---- keeps answering the last session's name after a disconnect, so asking it
---- without the gate would leave the badge live on a server we have left.
+--- The server we are on, or nil. Gamestate first: rp.serverName() keeps the last
+--- session's name after a disconnect.
 local function detectServer()
     return serversM.pick{
         connected = sampGetGamestate() == 3,
@@ -398,15 +272,13 @@ local function detectServer()
     }
 end
 
---- Poll for a change of server (or of the manual pin) and swap the table.
---- Cheap enough to call on a timer rather than hooking connect/disconnect:
---- a gamestate read and a table walk, once a second.
+--- Poll for a change of server (or of the pin) once a second and swap the table.
 local SERVER_POLL = 1.0
 local lastServerPoll = 0
 local announcedUnknown = false
 
--- Raised by the settings panel when the pin changes; consumed by the main
--- loop, which is where the SA-MP calls belong.
+-- Raised by the panel when the pin changes; consumed by the main loop (SA-MP
+-- calls belong there).
 local serverDirty = false
 
 local function updateServer(force)
@@ -426,10 +298,8 @@ local function updateServer(force)
         end
     end
 
-    -- Connected but unrecognised: said once, because the symptom (no badge,
-    -- ever) is otherwise indistinguishable from a broken script. Decided on
-    -- every poll, not only on a change - an unrecognised server is nil before
-    -- and after, so a change-only check never said it.
+    -- Connected but unrecognised: said once (no badge, ever, otherwise looks
+    -- like a broken script). Decided every poll, not only on a change.
     local name = rpM.serverName()
     local say
     say, announcedUnknown = serversM.announceUnknown(sampGetGamestate() == 3, server,
@@ -442,14 +312,11 @@ end
 
 local storedColors = {}
 
---- The badge for the local player, or nil when the colour matches nothing.
---- Second return is the plain 0xRRGGBB, which the panel shows even when
---- unmatched - "your colour is #A1B2C3 and nothing claims it" is the only
---- useful thing to say when a server changes a faction colour on us.
+--- The badge for the local player, or nil when the colour matches nothing. The
+--- second return is the plain 0xRRGGBB, which the panel shows unmatched too.
 local function resolveBadge()
-    -- Guarded because the panel can be drawn from the render thread at any
-    -- gamestate, and sampGetPlayerColor on a pool that does not exist yet is
-    -- a fault rather than a nil.
+    -- Guarded: the panel draws at any gamestate, and sampGetPlayerColor without
+    -- a pool faults.
     if not isSampAvailable() then return nil, nil end
     local ok, playerId = sampGetPlayerIdByCharHandle(PLAYER_PED)
     if not ok then return nil, nil end
@@ -467,9 +334,8 @@ end
 local screenX, screenY = getScreenResolution()
 screenRes = imgui.ImVec2(screenX, screenY) -- global: akacross.scale reads it
 
--- Align is 0/1/2 (left/centre/right). The old config used 1/2/3; the migration
--- below shifts it. Zero-based because it indexes ALIGN_FACTOR and feeds
--- RadioButtonIntPtr, both of which want the raw value.
+-- Align is 0/1/2 (left/centre/right): it indexes ALIGN_FACTOR and feeds
+-- RadioButtonIntPtr.
 Badge = {
     Enable    = new.bool(true),
     AutoSave  = new.bool(false),
@@ -481,17 +347,12 @@ Badge = {
     Border    = new.bool(true),
     Shadow    = new.bool(true),
     Align     = new.int(1),
-    -- 0 = auto-detect, 1..#SERVERS = pinned to that server's colour table.
-    -- Persisted because a server that does not match the patterns would
-    -- otherwise need re-pinning on every launch.
+    -- 0 = auto-detect, 1..#SERVERS = pinned to that server's table; persisted.
     Server    = new.int(0),
 }
 
--- ffi.new zero-fills a char[32] only as far as the next 8-byte boundary, so a
--- short seed string leaves stack garbage past the terminator - and cjc
--- serialises the whole array, garbage included, which is how autobind's config
--- files end up with 25 random bytes per font field. Harmless to read
--- (ffi.string stops at the NUL) but it makes badge.json differ run to run.
+-- Zero the whole buffer: ffi.new leaves bytes past the seed string, which cjc
+-- serialises (badge.json would differ run to run).
 ffi.fill(Badge.Font, ffi.sizeof(Badge.Font))
 ffi.copy(Badge.Font, "Arial")
 
@@ -500,8 +361,7 @@ Windows = {
         Settings = imgui.ImVec2(screenRes.x / 2, screenRes.y / 2),
     },
     states = {
-        -- Never persisted open: a settings window that reopens itself every
-        -- launch is a nuisance, and it is one command away.
+        -- Never restored open.
         Settings = new.bool(false),
     },
 }
@@ -511,45 +371,16 @@ Settings = {
 }
 
 -- The ranges are what the menu can set; a hand-edited file is clamped back.
--- Changes are written as they settle while the player's Autosave is on
--- (Badge.AutoSave, see main); the Save button writes either way.
--- The binds: the Menu key only, which the bind set adds (unbound). The set is
--- made before the load, so it holds the shipped chords (akacross.hotkeys).
+-- Changes autosave while Badge.AutoSave is on; Save writes either way.
+-- The binds: the Menu key only, which the bind set adds (unbound), made before
+-- the load (akacross.hotkeys).
 local Keybinds = {}
 local bindSet = hotkeysM.set{binds = Keybinds, menu = Windows.states.Settings, log = log}
 
--- The release (akacross.updater): the offer-only update flow every mod shares -
--- the check, the offer, /bsettings update, the update window, the "updated from X"
--- notice. Its state is config/badge/update.json; the UI half is akacross.update_ui.
--- The in-game changelog (META-4), newest first: /bsettings version and the
--- "updated to" notice read it. Player-facing lines only.
-local CHANGELOG = {
-    ["0.4.7"] = {
-        "Hides under open.mp's in-game server browser (F9) again with open.mp launcher 1.7, whose updated client it did not recognise.",
-    },
-    ["0.4.6"] = {
-        "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes.",
-    },
-    ["0.4.5"] = {
-        "Paraiso (PGRP) is gone. Unity Roleplay (URP) takes its place in /bsettings, and is recognised but has no badge colours yet. A pin to PGRP goes back to Auto.",
-        "On a server it does not recognise, it now says so once in chat (that notice could never fire). The badge stacks with hud's and autobind's drawing in one order.",
-        "A missing or damaged file is repaired from this version's own copy, never a newer one.",
-        "The colours follow the server every akacross mod detects; a pin in /bsettings still wins.",
-        "Escape closes /bsettings, and the window wears the shared title bar.",
-        "/bsettings log chooses what reaches chat.",
-        "A Menu key you can bind to open this window (unbound by default).",
-        "Updates are offered, never installed on their own: Interface tab > Updates shows what an update would download, and /bsettings update installs it. Checking at startup is off by default.",
-        "Menus and on-screen panels redraw only when something changes or you use them, which leaves more frames for the game; /perf shows what every akacross mod costs per frame.",
-        "A key you have just bound no longer fires on the same press that bound it.",
-        "Closing the game no longer releases graphics objects into a device that is shutting down (a crash on exit).",
-        "The badge moves by dragging it while you edit the layout (Move badge, Interface tab > Edit layout or Edit all mods, or /layout); scrolling over it sets its size. With no badge to show, a sample badge marks where it goes.",
-        "The badge also shows while the settings window is open, even switched off or with no badge of your own (a sample), so you can place it.",
-        "/bsettings version shows this list.",
-    },
-}
+-- The release (akacross.updater): config/badge/update.json; the UI half is
+-- akacross.update_ui.
 
 local release = updaterM.release{
-    changeLog = CHANGELOG,
     label = 'Badge', mod = MOD_ID, repo = REPO_URL, version = scriptVersion,
     scriptPath = thisScriptRef.path, command = '/bsettings', log = log,
     say = function(t) chatMessage(t) end,
@@ -562,8 +393,8 @@ local cfg = configM.open('badge')
         version = 2,
         ranges = {FontSize = {4, 48}, Align = {0, 2}, Server = {0, #SERVERS}},
         migrations = {
-            -- Layout 2: the second pin is Unity, not Paraiso. A pin saved as 2
-            -- meant PGRP, so it goes back to auto rather than becoming URP.
+            -- Layout 2: the second pin is Unity, not PGRP; a pin of 2 goes back to
+            -- auto.
             [1] = function(t) if t.Server[0] == 2 then t.Server[0] = 0 end end,
         },
     }})
@@ -573,21 +404,11 @@ local cfg = configM.open('badge')
 cfg:autosave{quiet = 2000}
 
 --[[
-    config/badge.ini -> config/badge/badge.json.
-
-    The old file is JSON with an .ini extension, written by encodeJson.
-
-    RUNS AFTER cfg:load(), NOT BEFORE. cjc snapshots the in-memory table at
-    load time and that snapshot is what "Reset to defaults" restores. Migrating
-    first would therefore bake the user's 0.3 settings in as this script's
-    defaults, and Reset would hand them back their old font instead of Arial.
-    So: load (which writes a defaults file and takes a clean snapshot), then
-    overwrite the values, then save.
-
-    The font name is migrated VERBATIM, including the "Aerial" the old default
-    shipped with. It is not a font, GDI silently substitutes one, and that
-    substitution is what the user has been looking at - "fixing" it to Arial
-    here would change their badge without asking.
+    config/badge.ini (JSON, despite the name) -> config/badge/badge.json,
+    after cfg:load(): cjc snapshots the table for reset at load, and migrated
+    values applied first would become the defaults. The font name is kept
+    verbatim, including the old default "Aerial" (GDI substitutes it, and
+    that is the badge the player has been seeing).
 ]]
 local function migrateFromIni()
     local oldFile = getWorkingDirectory() .. '\\config\\badge.ini'
@@ -603,10 +424,7 @@ local function migrateFromIni()
         return false
     end
 
-    -- Counted, so the report and the return value describe what actually
-    -- happened. An unconditional "migrated" is a lie whenever the old file
-    -- turns out to hold nothing this version recognises - and it costs the
-    -- caller a config write to say it.
+    -- Counted: "migrated" only when something was.
     local applied = 0
 
     if type(old.toggle) == 'table' then
@@ -619,8 +437,7 @@ local function migrateFromIni()
         applied = applied + 1
     end
     if type(old.font) == 'string' and #old.font > 0 then
-        -- Written in place: replacing the cdata would leave cjc's snapshot and
-        -- the live table pointing at different objects.
+        -- In place: a new cdata would split cjc's snapshot from the live table.
         ffi.fill(Badge.Font, ffi.sizeof(Badge.Font))
         ffi.copy(Badge.Font, old.font:sub(1, 31))
         applied = applied + 1
@@ -651,9 +468,8 @@ local function migrateFromIni()
     return true
 end
 
--- Whether this install has ever run 0.4: if badge.json is absent, whatever is
--- in badge.ini has not been adopted yet. Checked BEFORE load(), which creates
--- the file, and acted on after - see migrateFromIni's note on the snapshot.
+-- Never run 0.4 here if badge.json is absent: checked before load() (which
+-- creates it), acted on after.
 local badgeJson = getWorkingDirectory() .. '\\config\\badge\\badge.json'
 local probe = io.open(badgeJson, 'r') or io.open((badgeJson:gsub('\\', '/')), 'r')
 local firstRun = not probe
@@ -672,12 +488,8 @@ local function syncBadgeClaim() claimSet:want(BADGE_CLAIM, Badge.Enable[0]) end
 
 syncBadgeClaim()
 
---[[
-    A position saved at one resolution can land off-screen at another - the old
-    script had no clamp at all, so a badge placed on a 2560-wide desktop simply
-    vanished at 1920 with no way to get it back except editing the file. Keep a
-    margin so the badge cannot hide half under an edge either.
-]]
+-- A position saved at another resolution can be off-screen: clamped, with a
+-- margin so the badge cannot hide half under an edge.
 local function clampPosition()
     local margin = 4
     local x = math.max(margin, math.min(screenRes.x - margin, Badge.Position[0]))
@@ -692,8 +504,8 @@ clampPosition()
 local ALIGN_NAMES  = {[0] = 'Left', [1] = 'Centre', [2] = 'Right'}
 
 local fontId
--- Set by the panel, consumed on the main thread so font swaps stay out of the
--- render callback while a frame is in flight.
+-- Set by the panel, consumed on the main thread (font swaps stay out of the
+-- render callback).
 local fontDirty = false
 
 local function createBadgeFont()
@@ -706,23 +518,18 @@ local function createBadgeFont()
     fontId = drawM.swapFont(fontId, cstr(Badge.Font), Badge.FontSize[0], flags)
 end
 
---[[
-    What the pass draws, decided on the main thread every frame (CO-7): the
-    position (the cursor in move mode), the label and its colour. nil = nothing
-    this frame. The pass only reads it, so no SA-MP call runs inside the
-    overlay host's frame.
-]]
+-- What the pass draws, decided on the main thread every frame (CO-7): position
+-- (the cursor in move mode), label and colour; nil = nothing. No SA-MP call
+-- runs inside the overlay host's frame.
 local pending = nil   -- {x, y, label, color}
 
--- The sample badge: the first entry of the first server's table (LSPD, in its
--- colour), a real label at a real width rather than a word nobody wears.
+-- The sample badge: the first server's first entry, a real label at a real width.
 local SAMPLE_BADGE = SERVERS[1] and SERVERS[1].list and SERVERS[1].list[1]
 
 local function drawBadge(x, y, placeholder)
     if not fontId then pending = nil return end
     local label, rgb = resolveBadge()
-    -- placing it (the settings window or the layout edit) with no badge to
-    -- show: the sample, so there is something to put where it belongs
+    -- Placing (settings window or layout edit) with no badge: the sample.
     if not label and placeholder then
         if SAMPLE_BADGE and SAMPLE_BADGE.label and tonumber(SAMPLE_BADGE.color) then
             label, rgb = SAMPLE_BADGE.label, SAMPLE_BADGE.color
@@ -731,8 +538,8 @@ local function drawBadge(x, y, placeholder)
         end
     end
     if not label then pending = nil return end
-    -- Drawn in the player colour itself, forced opaque: the server's alpha
-    -- byte is not a transparency the badge should inherit.
+    -- The player colour, forced opaque (the server's alpha is not a
+    -- transparency to inherit).
     pending = {x = x, y = y, label = label, color = colorsM.changeAlpha(rgb, 255)}
 end
 
@@ -768,19 +575,11 @@ function onD3DPresent()
     end
 end
 
---[[
-    Same three guards the 0.3 script used: the badge belongs to the HUD, so it
-    hides with the HUD.
-
-    `ignoreToggle` is for the move preview. Placing a badge you cannot see is
-    clicking blind, and it is a reachable state - Enable is a checkbox two rows
-    above the Move button.
-]]
+-- The badge hides with the HUD. `ignoreToggle` is the move preview: Enable may be
+-- off while it is placed.
 local function badgeVisible(ignoreToggle)
     if not ignoreToggle and not Badge.Enable[0] then return false end
-    -- Not ours to draw when another script owns it. `ignoreToggle` is move
-    -- mode, which must keep previewing so the badge can still be placed for
-    -- when it comes back.
+    -- Not drawn when another script owns it - except while placing.
     if not ignoreToggle and not claimSet:owns(BADGE_CLAIM) then return false end
     return not isPauseMenuActive()
         and not sampIsScoreboardOpen()
@@ -790,17 +589,12 @@ end
 -- ---------------------------------------------------------------------------
 -- Layout edit
 -- ---------------------------------------------------------------------------
---[[
-    The badge moves and resizes with every other on-screen element, while the
-    layout is edited (akacross.window: Interface tab > Edit layout / Edit all
-    mods, or /layout) and never otherwise. It is not a registry window - the
-    overlay host draws its text - so it follows the edit itself: drag the text
-    to move it, the wheel over it sets the font size, and the pass outlines it.
-    The edit's own consumer (window attachCursor) keeps the pointer up.
-]]
+-- The badge moves and resizes only while the layout is edited. The overlay host
+-- draws its text, so it follows the edit itself: drag the text, the wheel sets
+-- the font size, the pass outlines it; the edit's consumer keeps the pointer up.
 windowM.addEditable()
--- Written by the render callback, read by the main thread: a click that ImGui
--- has already consumed (a button in the panel) must not also grab the badge.
+-- Written by the render callback, read by the main thread: a click ImGui consumed
+-- must not also grab the badge.
 local uiWantsMouse = false
 local editDrag = nil   -- {dx, dy}: the grab point inside the text, while dragging
 local badgeBox = nil   -- the text's box as last drawn (the pass measures it)
@@ -811,38 +605,22 @@ local badgeBox = nil   -- the text's box as last drawn (the pass measures it)
 -- The shared purple pair: badge has no accent of its own (akacross.style's).
 local ACCENT     = {0.62, 0.36, 0.86}
 local ACCENT_DIM = {0.44, 0.26, 0.62}
--- One face, for the panel only, baked at the scale factor by akacross.app
--- (SamsungSans, then trebucbd) rather than stretched.
+-- One face for the panel, baked at the scale factor by akacross.app (SamsungSans,
+-- then trebucbd).
 local UI_FONT_PX = 15.0
 
--- akacross.app, made with the window below; the Interface tab's Apply and the
--- reset reach it through this forward declaration.
+-- akacross.app, made with the window below (forward-declared for the Interface
+-- tab's Apply and the reset).
 local app
 
 -- ---------------------------------------------------------------------------
 -- Settings panel
 -- ---------------------------------------------------------------------------
---[[
-    TABBED, and sized to the tallest tab rather than to all of them stacked.
-
-    As one column this panel was 780px - most of a 1080p screen for a mod with
-    ten settings, and the colour table pushed the Interface controls off the
-    bottom on anything smaller. The tallest tab is the colour table (twelve
-    rows, plus the server picker above them), so the height is set by that
-    instead of by the sum: 360 against 780, and nothing scrolls at 1.0x.
-
-    Each tab still gets its own scrolling child, so a tab that does outgrow the
-    window at a large UI scale scrolls by itself and the footer stays put.
-
-    Same shape as driving's settings window: tabs for the content, one measured
-    child per tab, and the footer buttons outside every child so they cannot be
-    scrolled away from.
-]]
+-- Tabbed, sized to the tallest tab (the colour table): nothing scrolls at 1.0x.
+-- Each tab has its own scrolling child; the footer is outside every child.
 local SETTINGS_DESIGN = {w = 525, h = 360}
 
--- Scaled sizes are built once and rebuilt on a scale change, never per frame:
--- scaleM.v2 allocates an ImVec2, and a widget that allocates every frame is
--- garbage the collector has to walk while the game is drawing.
+-- Scaled sizes built once and rebuilt on a scale change (scaleM.v2 allocates).
 local sz = {}
 scaleM.onRebuild(function()
     sz.swatch      = scaleM.v2(18, 18)
@@ -855,8 +633,7 @@ end)()
 -- One reusable vector for the live colour preview, for the same reason as sz.
 local currentSwatch = imgui.ImVec4(0, 0, 0, 1)
 
--- The tab label is the heading now, so the sections that used to name
--- themselves do not repeat it. Only a sub-section inside a tab still gets one.
+-- The tab label is the heading; only sub-sections name themselves.
 local function renderBadgeTab()
     styleM.toggle("Enable", "badgeEnable", Badge.Enable, 1)
     imgui_funcs.CustomTooltip("Draw the badge over the game.\nIt hides with the HUD, the scoreboard and the pause menu.")
@@ -885,9 +662,7 @@ local function renderBadgeTab()
     end
     imgui_funcs.CustomTooltip("Edit the layout: drag the badge to move it, scroll over it to resize.\nThe Interface tab can edit every mod's layout at once.")
 
-    -- Position lives with the Move button rather than in a tab of its own: it
-    -- is the same decision typed instead of clicked, and a tab holding one
-    -- slider is a tab nobody opens.
+    -- Position lives with the Move button (the same decision, typed).
     styleM.section("Position")
     styleM.labelled("Screen X / Y")
     if imgui.DragFloat2("##badgePos", Badge.Position, 1.0, 0.0,
@@ -899,8 +674,7 @@ local function renderBadgeTab()
         :format(screenRes.x, screenRes.y))
 end
 
---- A font-flag checkbox. Any change re-bakes the D3D font, so they all raise
---- the same flag rather than each remembering to.
+--- A font-flag checkbox; any change re-bakes the D3D font (one flag).
 local function flagCheckbox(label, cdata, first)
     if not first then imgui.SameLine() end
     if imgui.Checkbox(label, cdata) then fontDirty = true end
@@ -922,8 +696,7 @@ local function renderFontTab()
     styleM.endLabelled()
 
     styleM.labelled("Alignment")
-    -- Which side of the saved position the text grows from. Centre is the
-    -- default because that is what the 0.3 script shipped.
+    -- Which side of the position the text grows from (centre by default).
     for value = 0, 2 do
         if value > 0 then imgui.SameLine() end
         imgui.RadioButtonIntPtr(("%s##badgeAlign%d"):format(ALIGN_NAMES[value], value),
@@ -934,9 +707,8 @@ local function renderFontTab()
     imgui.Spacing()
     imgui.Text("Style")
     imgui.SameLine(sz.labelGutter)
-    -- Unrolled rather than looped over a table of {label, cdata} pairs: that
-    -- table would be rebuilt every frame, and it would cache cdata references
-    -- that a config reset is free to replace.
+    -- Unrolled: a table of {label, cdata} would be rebuilt per frame and would
+    -- hold cdata a reset may replace.
     flagCheckbox("Bold##badgeBold", Badge.Bold, true)
     flagCheckbox("Italics##badgeItalics", Badge.Italics)
     flagCheckbox("Border##badgeBorder", Badge.Border)
@@ -944,8 +716,7 @@ local function renderFontTab()
     imgui_funcs.CustomTooltip("Border and shadow are what keep the badge readable over a bright skybox.")
 end
 
---- One swatch + hex + badge name. The current player colour is drawn bright
---- and the rest dim, so "which of these am I" needs no reading.
+--- One swatch + hex + badge name; the current player colour bright, the rest dim.
 local function colorRow(entry, currentRgb)
     imgui.ColorButton("##swatch" .. entry.label, entry.vec, 0, sz.swatchSmall)
     imgui.SameLine()
@@ -957,8 +728,7 @@ local function colorRow(entry, currentRgb)
 end
 
 local function renderColorsTab()
-    -- Which table is live, first: with one list per server, "these are the
-    -- colours" is only half an answer without "on this server".
+    -- Which table is live, first.
     styleM.labelled("Server")
     local pinChanged = imgui.RadioButtonIntPtr("Auto##badgeServer0", Badge.Server, 0)
     for i, server in ipairs(SERVERS) do
@@ -969,10 +739,8 @@ local function renderColorsTab()
     end
     styleM.endLabelled()
     imgui_funcs.CustomTooltip("Auto matches the server hostname. Pin one if a server renames itself and stops matching.")
-    -- Flag, not a direct call: re-detecting announces in chat, and
-    -- sampAddChatMessage belongs on the script thread, not in a D3D frame.
-    -- The main loop picks this up on its next iteration, so the pin still
-    -- takes effect immediately rather than waiting out the poll timer.
+    -- A flag, not a call: re-detecting announces in chat, which belongs on the
+    -- script thread; the main loop picks it up at once.
     if pinChanged then serverDirty = true end
 
     if currentServer then
@@ -984,14 +752,8 @@ local function renderColorsTab()
     end
     imgui.Spacing()
 
-    -- Listed straight into the tab body, NOT into a child of its own: a
-    -- fixed-height scrolling child inside the already-scrolling body gives two
-    -- nested scrollbars, and the inner one swallows the wheel whenever the
-    -- pointer happens to be over it.
-    --
-    -- Two columns because twelve single rows is what set the height of the
-    -- whole window before it was tabbed. It is a reference table nobody edits,
-    -- so it should read at a glance rather than run down the page.
+    -- Straight into the tab body (a scrolling child here would nest scrollbars),
+    -- in two columns.
     local _, currentRgb = resolveBadge()
     for i = 1, #BADGE_LIST, 2 do
         colorRow(BADGE_LIST[i], currentRgb)
@@ -1003,8 +765,7 @@ local function renderColorsTab()
     end
 end
 
--- Built once: the opts table and its two closures are constant, and rebuilding
--- them every frame is allocation for nothing.
+-- Built once.
 local INTERFACE_OPTS = {
     uiScale = Settings.uiScale,
     onApply = function() app:requestScale() end,
@@ -1015,8 +776,7 @@ local INTERFACE_OPTS = {
 }
 
 local function renderInterfaceTab()
-    -- Re-pointed each frame rather than captured once: a config reset is free
-    -- to hand back a different cdata object for the same field.
+    -- Re-pointed each frame: a config reset can swap the cdata.
     INTERFACE_OPTS.uiScale = Settings.uiScale
     ifaceM.render(INTERFACE_OPTS)
     updateUiM.section(release)
@@ -1025,9 +785,8 @@ end
 -- Reused across frames for the same reason as sz.
 local tabBody = imgui.ImVec2(0, 0)
 
---- Height for a tab body: measured, never guessed. GetContentRegionAvail is
---- already past the title bar and the tab bar inside a tab item, so the only
---- thing to reserve is the footer row plus the padding under it.
+--- Height for a tab body: measured (inside a tab item GetContentRegionAvail is
+--- past the title and tab bars; reserve the footer and the padding).
 local function tabBodySize()
     local avail = imgui.GetContentRegionAvail()
     local st = imgui.GetStyle()
@@ -1037,8 +796,7 @@ local function tabBodySize()
     return tabBody
 end
 
--- Tab id, label and body in one place: adding a tab is a row here, not another
--- copy of the Begin/child/End dance.
+-- Tab id, label and body in one place.
 local TABS = {
     {id = 'badge', label = 'Badge',     draw = renderBadgeTab},
     {id = 'font',  label = 'Font',      draw = renderFontTab},
@@ -1046,8 +804,7 @@ local TABS = {
     {id = 'iface', label = 'Interface', draw = renderInterfaceTab},
 }
 
--- The UI half every mod shares (akacross.app): the boot and re-bake order, the
--- registry with the shared title bar, the frame and its cursor/layer wiring.
+-- The shared UI half (akacross.app).
 app = appM.new{
     imgui = imgui, scale = scaleM, style = styleM, window = windowM, cursor = cursorM,
     notification = notification, fontAtlas = fontAtlasM,
@@ -1068,8 +825,7 @@ windows:add('Badge Settings', {
         + imgui.WindowFlags.NoSavedSettings + imgui.WindowFlags.NoTitleBar,
     borderSize = new.float(1),
     dragging = new.bool(true),
-    -- Bounds the drag zone to the title bar, so dragging a slider cannot drag
-    -- the window instead.
+    -- The drag zone is the title bar (dragging a slider must not move the window).
     titlebarHeight = new.int(30),
     overlay = new.bool(false),
     allowCursor = new.bool(true),
@@ -1083,8 +839,8 @@ windows:add('Badge Settings', {
         if imgui.BeginTabBar("##badgeTabs") then
             for _, tab in ipairs(TABS) do
                 if imgui.BeginTabItem(tab.label) then
-                    -- One child per tab so a tab taller than the window
-                    -- scrolls on its own, without the footer moving.
+                    -- One child per tab: a tall tab scrolls alone, the footer
+                    -- stays.
                     if imgui.BeginChild("##body_" .. tab.id, tabBodySize(), false) then
                         tab.draw()
                     end
@@ -1107,8 +863,7 @@ windows:add('Badge Settings', {
             bindSet:reset()   -- cjc cannot reset binds; the set restores its own
             clampPosition()
             fontDirty = true
-            -- The pending UI scale still holds the pre-reset number and would
-            -- otherwise offer to Apply it straight back over the default.
+            -- Or the pending UI scale would offer the pre-reset value back.
             ifaceM.resync(Settings.uiScale)
             app:requestScale()
             chatMessage("Settings reset to defaults.", clr_YELLOW)
@@ -1124,11 +879,9 @@ app:start{
     afterModals = function() uiWantsMouse = imgui.GetIO().WantCaptureMouse end,
 }
 
--- Escape closes the focused window (akacross.window arbitrates it across every
--- script) instead of opening the pause menu behind it.
+-- Escape closes the focused window (akacross.window arbitrates across scripts).
 function onWindowMessage(msg, wparam, lparam)
-    -- An armed rebind takes the key first (Escape included: it cancels the
-    -- rebind rather than closing the menu).
+    -- An armed rebind takes the key first (Escape cancels it).
     if bindSet:message(msg, wparam) then return end
     windowM.escapeKey(msg, wparam, lparam)
 end
@@ -1169,12 +922,11 @@ function main()
             createBadgeFont()
         end
 
-        -- Ownership is cached per claim; the set re-reads it every 2 s, so a
-        -- hud or Autobind loaded or unloaded mid-session hands the badge over.
+        -- The claims are re-read every 2 s, so hud or autobind loading or
+        -- unloading hands the badge over.
         claimSet:tick()
 
-        -- Owns BADGE_LIST: empty while disconnected, filled on connect with
-        -- whichever server's table matched, emptied again on disconnect.
+        -- BADGE_LIST follows the server: empty while disconnected.
         rpM.tick()
         if serverDirty then
             serverDirty = false
@@ -1183,8 +935,8 @@ function main()
             updateServer()
         end
 
-        -- The layout edit: shown even while switched off (placing a badge you
-        -- cannot see is clicking blind), dragged by its text, sized by the wheel.
+        -- The layout edit: shown even while off, dragged by its text, sized by
+        -- the wheel.
         if windowM.editing() then
             if badgeVisible(true) then
                 local x, y = getCursorPos()
@@ -1219,8 +971,8 @@ function main()
         if windowM.editing() then
             -- drawn above
         elseif Windows.states.Settings[0] and badgeVisible(true) then
-            -- the settings window open: shown even while switched off, with
-            -- the sample when there is no badge, so it can be placed
+            -- The settings window open: shown even while off, with the sample
+            -- when there is no badge.
             drawBadge(Badge.Position[0], Badge.Position[1], true)
         elseif badgeVisible() then
             drawBadge(Badge.Position[0], Badge.Position[1])
@@ -1238,8 +990,7 @@ function onScriptLoad() claimSet:loaded() end
 
 function onScriptTerminate(scr, quitGame)
     if scr ~= thisScriptRef then return end
-    -- Close the exit gate first: everything below can yield or fault, and
-    -- the renderer must not still be drawing while it does.
+    -- Close the exit gate first.
     terminating = true
     pcall(cmdM.release, quitGame)   -- our chat commands; none while the game quits
     -- what is pending, while Autosave is on; file I/O, safe on quit too
@@ -1247,7 +998,6 @@ function onScriptTerminate(scr, quitGame)
     pcall(drawM.detach)
     if fontId then pcall(drawM.releaseFont, fontId) end
     pcall(cursorM.shutdown)
-    -- Drop our registry entry rather than leaving a dead claimant for the next
-    -- script to resolve against.
+    -- Drop our registry entry.
     claimSet:shutdown()
 end

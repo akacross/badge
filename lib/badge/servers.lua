@@ -13,7 +13,7 @@
 
 local badgesM = require('akacross.badges')
 
-local M = { _VERSION = '0.2.0' }  -- 0.2.0: Unity Roleplay replaces Paraiso as the second choice
+local M = { _VERSION = '0.2.1' }
 
 --- The pin choices, in /bsettings order (0 = auto). `rpId` is akacross.rp's
 --- profile id, `list` the akacross.badges table it draws from. The pin is
