@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("badge")
 script_description("Faction badge overlay driven by your SA-MP player colour.")
-script_version("0.4.8")
+script_version("0.4.9")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/badge")
 
@@ -910,24 +910,28 @@ function main()
     -- a config file the schema had to reset was backed up first; say where
     for _, note in ipairs(cfg:notes()) do sampAddChatMessage('[Badge] ' .. note, 0xE8E86B) end
 
+    -- Config, the claim and server detection count in seconds: 20 times a second.
+    local SLOW_EVERY, slowAt = 0.05, -math.huge
     while true do
         wait(0)
         bindSet:poll()
-        if Badge.AutoSave[0] then cfg:poll(getGameTimer()) end
-
-        syncBadgeClaim()
 
         if fontDirty then
             fontDirty = false
             createBadgeFont()
         end
 
-        -- The claims are re-read every 2 s, so hud or autobind loading or
-        -- unloading hands the badge over.
-        claimSet:tick()
-
-        -- BADGE_LIST follows the server: empty while disconnected.
-        rpM.tick()
+        local now = os.clock()
+        if now - slowAt >= SLOW_EVERY then
+            slowAt = now
+            if Badge.AutoSave[0] then cfg:poll(getGameTimer()) end
+            syncBadgeClaim()
+            -- The claims are re-read every 2 s, so hud or autobind loading or
+            -- unloading hands the badge over.
+            claimSet:tick()
+            -- BADGE_LIST follows the server: empty while disconnected.
+            rpM.tick()
+        end
         if serverDirty then
             serverDirty = false
             updateServer(true)
