@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("badge")
 script_description("Faction badge overlay driven by your SA-MP player colour.")
-script_version("0.4.9")
+script_version("0.4.10")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/badge")
 
@@ -55,6 +55,7 @@ local DEPENDENCIES = {
     {name = 'akacross.cursor',     var = 'cursorM'},
     {name = 'akacross.interface',  var = 'ifaceM'},
     {name = 'akacross.imgui_funcs',var = 'imgui_funcs'},
+    {name = 'akacross.ui',         var = 'uiM'},        -- the font picker
     {name = 'akacross.notifications', var = 'notification'},
     {name = 'akacross.font_atlas', var = 'fontAtlasM'},
     {name = 'akacross.app',        var = 'appM'},
@@ -185,6 +186,7 @@ local windowM    = modules.windowM
 local cursorM    = modules.cursorM
 local ifaceM     = modules.ifaceM
 local imgui_funcs = modules.imgui_funcs
+local uiM        = modules.uiM
 local notification = modules.notification
 local fontAtlasM = modules.fontAtlasM
 local appM       = modules.appM
@@ -290,7 +292,7 @@ local function updateServer(force)
     if server ~= currentServer then
         applyServer(server)
         if server and #BADGE_LIST == 0 then
-            -- recognised, but nothing captured for it yet (Unity)
+            -- recognised, but nothing captured for it yet
             chatMessage(("%s detected - no badge colours for it yet."):format(server.label), clr_YELLOW)
         elseif server then
             chatMessage(("%s detected - %d badge colours loaded.")
@@ -682,12 +684,15 @@ end
 
 local function renderFontTab()
     styleM.labelled("Typeface")
-    if imgui.InputText("##badgeFont", Badge.Font, ffi.sizeof(Badge.Font),
-                       imgui.InputTextFlags.EnterReturnsTrue) then
+    local picked = uiM.fontCombo("##badgeFont", cstr(Badge.Font))
+    styleM.endLabelled()
+    imgui_funcs.CustomTooltip("The installed fonts; type to filter.\nEnter uses the typed name even if it is not listed.")
+    if picked then
+        -- In place: cjc holds this cdata.
+        ffi.fill(Badge.Font, ffi.sizeof(Badge.Font))
+        ffi.copy(Badge.Font, picked:sub(1, ffi.sizeof(Badge.Font) - 1))
         fontDirty = true
     end
-    styleM.endLabelled()
-    imgui_funcs.CustomTooltip("Any font installed on the system, by name. Press Enter to apply.\nAn unknown name is substituted by Windows rather than refused.")
 
     styleM.labelled("Size")
     if imgui.SliderInt("##badgeFontSize", Badge.FontSize, 4, 48) then

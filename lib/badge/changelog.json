@@ -1,6 +1,13 @@
 {
     "entries": [
         {
+            "version": "0.4.10",
+            "changes": [
+                "Unity Roleplay has badge colours: NOOSE, LSPD, Donor and No Badge.",
+                "The font is picked from a list of installed fonts (type to filter) instead of typed by name."
+            ]
+        },
+        {
             "version": "0.4.9",
             "changes": [
                 "Does less work each frame: settings, claims and server detection run 20 times a second instead of every frame."
