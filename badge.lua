@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("badge")
 script_description("Faction badge overlay driven by your SA-MP player colour.")
-script_version("0.4.10")
+script_version("0.4.11")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/badge")
 
@@ -541,8 +541,16 @@ local function drawBadge(x, y, placeholder)
     end
     if not label then pending = nil return end
     -- The player colour, forced opaque (the server's alpha is not a
-    -- transparency to inherit).
-    pending = {x = x, y = y, label = label, color = colorsM.changeAlpha(rgb, 255)}
+    -- transparency to inherit). One table, rewritten when the picture changes:
+    -- a new one every frame was the main loop's allocation with the badge on.
+    local color = colorsM.changeAlpha(rgb, 255)
+    local p = pending
+    if p and p.x == x and p.y == y and p.label == label and p.color == color then
+        p.edit = nil
+        return
+    end
+    if not p then p = {}; pending = p end
+    p.x, p.y, p.label, p.color, p.edit = x, y, label, color, nil
 end
 
 local EDIT_LINE, EDIT_FILL = 0xFFF2B82E, 0x18F2B82E   -- the layout edit's amber (ARGB)
@@ -565,7 +573,15 @@ local function badgePass()
     drawM.text(fontId, p.label, x, p.y, p.color)
 end
 drawM.central('badge:text', 150)
-drawM.attach(badgePass, function() return pending ~= nil and not terminating end)
+-- The label sits still. Recording it on every game frame built an ImGui frame
+-- at the frame rate (the last /perf: 899/s, and the text was kept). While the
+-- layout is edited the position and the size follow the pointer, so that is
+-- every frame; otherwise 15 Hz is enough for a colour change to show.
+local function badgeHz()
+    if windowM.editing() then return nil end
+    return 15
+end
+drawM.attach(badgePass, function() return pending ~= nil and not terminating end, {refresh = badgeHz})
 
 local presentFailed = false
 function onD3DPresent()
@@ -704,7 +720,7 @@ local function renderFontTab()
     -- Which side of the position the text grows from (centre by default).
     for value = 0, 2 do
         if value > 0 then imgui.SameLine() end
-        imgui.RadioButtonIntPtr(("%s##badgeAlign%d"):format(ALIGN_NAMES[value], value),
+        imgui.RadioButton(("%s##badgeAlign%d"):format(ALIGN_NAMES[value], value),
             Badge.Align, value)
     end
     styleM.endLabelled()
@@ -735,10 +751,10 @@ end
 local function renderColorsTab()
     -- Which table is live, first.
     styleM.labelled("Server")
-    local pinChanged = imgui.RadioButtonIntPtr("Auto##badgeServer0", Badge.Server, 0)
+    local pinChanged = imgui.RadioButton("Auto##badgeServer0", Badge.Server, 0)
     for i, server in ipairs(SERVERS) do
         imgui.SameLine()
-        if imgui.RadioButtonIntPtr(("%s##badgeServer%d"):format(server.short, i), Badge.Server, i) then
+        if imgui.RadioButton(("%s##badgeServer%d"):format(server.short, i), Badge.Server, i) then
             pinChanged = true
         end
     end
@@ -846,7 +862,7 @@ windows:add('Badge Settings', {
                 if imgui.BeginTabItem(tab.label) then
                     -- One child per tab: a tall tab scrolls alone, the footer
                     -- stays.
-                    if imgui.BeginChild("##body_" .. tab.id, tabBodySize(), false) then
+                    if imgui.BeginChild("##body_" .. tab.id, tabBodySize()) then
                         tab.draw()
                     end
                     imgui.EndChild()
