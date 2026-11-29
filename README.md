@@ -83,7 +83,7 @@ been looking at.
 
 ## Overlap with autobind
 
-[autobind](https://gitlab.com/akacross/autobind) has its own faction badge as a
+[autobind](https://github.com/akacross/autobind) has its own faction badge as a
 HUD element, fed by the same colour table. Both will draw if both are enabled.
 There is no arbitration between them - turn one of the two off.
 

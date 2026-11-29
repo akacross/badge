@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("badge")
 script_description("Faction badge overlay driven by your SA-MP player colour.")
-script_version("0.4.11")
+script_version("0.4.12")
 script_authors("akacross")
-script_url("https://gitlab.com/akacross/badge")
+script_url("https://github.com/akacross/badge")
 
 -- Profiler first (akacross.perf): it has to see every wait() and event handler
 -- this script registers. Inert until /perf turns it on for every mod at once.
@@ -29,7 +29,7 @@ local scriptName    = thisScriptRef.name
 local scriptVersion = thisScriptRef.version
 local shortName     = "badge"
 local MOD_ID        = 'badge'
-local REPO_URL      = 'https://gitlab.com/akacross/badge'
+local REPO_URL      = 'https://updates.akacross.com/akacross/badge'
 local RELEASE_REF   = 'v' .. scriptVersion
 
 -- Exit gate: set in onScriptTerminate so the draw callback stops before the D3D

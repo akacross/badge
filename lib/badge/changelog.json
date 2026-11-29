@@ -1,6 +1,12 @@
 {
     "entries": [
         {
+            "version": "0.4.12",
+            "changes": [
+                "Updates and repairs now come from updates.akacross.com, with GitHub as the fallback when it is down; GitLab is no longer used. Built on shared runtime 1.4.0."
+            ]
+        },
+        {
             "version": "0.4.11",
             "changes": [
                 "The badge label is drawn again only when it moves or changes. Before, it built an ImGui frame on every game frame and made a new table each frame.",
