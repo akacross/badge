@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("badge")
 script_description("Faction badge overlay driven by your SA-MP player colour.")
-script_version("0.4.12")
+script_version("0.4.13")
 script_authors("akacross")
 script_url("https://github.com/akacross/badge")
 
@@ -800,7 +800,6 @@ local function renderInterfaceTab()
     -- Re-pointed each frame: a config reset can swap the cdata.
     INTERFACE_OPTS.uiScale = Settings.uiScale
     ifaceM.render(INTERFACE_OPTS)
-    updateUiM.section(release)
 end
 
 -- Reused across frames for the same reason as sz.
@@ -823,6 +822,7 @@ local TABS = {
     {id = 'font',  label = 'Font',      draw = renderFontTab},
     {id = 'color', label = 'Colours',   draw = renderColorsTab},
     {id = 'iface', label = 'Interface', draw = renderInterfaceTab},
+    {id = 'upd',   label = 'Updates',   draw = function() updateUiM.tab(release) end},
 }
 
 -- The shared UI half (akacross.app).
@@ -836,6 +836,25 @@ app = appM.new{
     fonts = {faces = {{name = 'menu', size = UI_FONT_PX}}},
 }
 local windows = app.windows
+
+-- Save / Reset to defaults / Close (akacross.style).
+local settingsFooter = styleM.footer{
+    save = function()
+        cfg:save()
+        chatMessage("Settings saved.", clr_REALGREEN)
+    end,
+    reset = function()
+        cfg:reset()
+        bindSet:reset()   -- cjc cannot reset binds; the set restores its own
+        clampPosition()
+        fontDirty = true
+        -- Or the pending UI scale would offer the pre-reset value back.
+        ifaceM.resync(Settings.uiScale)
+        app:requestScale()
+        chatMessage("Settings reset to defaults.", clr_YELLOW)
+    end,
+    close = function() Windows.states.Settings[0] = false end,
+}
 
 windows:add('Badge Settings', {
     open = Windows.states.Settings,
@@ -872,25 +891,7 @@ windows:add('Badge Settings', {
             imgui.EndTabBar()
         end
 
-        -- Outside every child, so it cannot be scrolled away from.
-        imgui.Separator()
-        if imgui.Button("Save") then
-            cfg:save()
-            chatMessage("Settings saved.", clr_REALGREEN)
-        end
-        imgui.SameLine()
-        if imgui.Button("Reset to defaults") then
-            cfg:reset()
-            bindSet:reset()   -- cjc cannot reset binds; the set restores its own
-            clampPosition()
-            fontDirty = true
-            -- Or the pending UI scale would offer the pre-reset value back.
-            ifaceM.resync(Settings.uiScale)
-            app:requestScale()
-            chatMessage("Settings reset to defaults.", clr_YELLOW)
-        end
-        imgui.SameLine()
-        if imgui.Button("Close") then Windows.states.Settings[0] = false end
+        settingsFooter()
     end,
 })
 
