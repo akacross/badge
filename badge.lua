@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("badge")
 script_description("Faction badge overlay driven by your SA-MP player colour.")
-script_version("0.4.13")
+script_version("0.4.14")
 script_authors("akacross")
 script_url("https://github.com/akacross/badge")
 
